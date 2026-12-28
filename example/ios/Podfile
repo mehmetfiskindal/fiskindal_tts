@@ -32,6 +32,7 @@ target 'Runner' do
   use_modular_headers!
 
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+  pod 'fiskindal_tts', :path => '.symlinks/plugins/fiskindal_tts/ios', :testspecs => ['Tests']
 end
 
 post_install do |installer|

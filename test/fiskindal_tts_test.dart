@@ -359,6 +359,23 @@ void main() {
       expect(secondCompleted, isTrue);
     });
 
+    test('exception in one instance callback does not abort sibling dispatch',
+        () async {
+      final FlutterTts second = FlutterTts();
+      addTearDown(second.dispose);
+
+      bool secondStarted = false;
+      flutterTts.setStartHandler(() {
+        throw StateError('unmounted widget');
+      });
+      second.setStartHandler(() {
+        secondStarted = true;
+      });
+
+      await dispatchFromPlatform('speak.onStart');
+      expect(secondStarted, isTrue);
+    });
+
     test('ignores malformed speak.onProgress payloads without throwing',
         () async {
       int progressCalls = 0;

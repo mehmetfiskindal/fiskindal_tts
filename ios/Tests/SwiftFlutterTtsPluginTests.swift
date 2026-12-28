@@ -41,6 +41,7 @@ final class SwiftFlutterTtsPluginTests: XCTestCase {
       ("setIosAudioCategory", "bad"),
       ("synthesizeToFile", "not_a_map"),
       ("synthesizeToFile", ["text": "hello"]),
+      ("synthesizeToFile", ["fileName": "out.caf"]),
       ("synthesizeToFile", ["text": "hello", "fileName": "out.caf", "isFullPath": "true"]),
     ]
 
@@ -67,10 +68,12 @@ final class SwiftFlutterTtsPluginTests: XCTestCase {
   func testStopCompletesPendingSpeakAndSynthResultsExactlyOnce() {
     var speakReplies: [Int] = []
     var synthReplies: [Int] = []
+    let synthUtterance = AVSpeechUtterance(string: "synth")
 
     plugin.awaitSpeakCompletion = true
     plugin.awaitSynthCompletion = true
     plugin.isSynthesizing = true
+    plugin.synthUtteranceIds.insert(ObjectIdentifier(synthUtterance))
     plugin.speakResult = { value in
       if let intVal = value as? Int { speakReplies.append(intVal) }
     }
@@ -79,11 +82,16 @@ final class SwiftFlutterTtsPluginTests: XCTestCase {
     }
 
     XCTAssertEqual(invoke("stop") as? Int, 1)
-    XCTAssertEqual(invoke("stop") as? Int, 1)
-    plugin.speechSynthesizer(plugin.synthesizer, didCancel: AVSpeechUtterance(string: "test"))
+    // Simulate a new speak starting right after stop(), then late didCancel for the old synth utterance.
+    var newSpeakReplies: [Int] = []
+    plugin.speakResult = { value in
+      if let intVal = value as? Int { newSpeakReplies.append(intVal) }
+    }
+    plugin.speechSynthesizer(plugin.synthesizer, didCancel: synthUtterance)
 
     XCTAssertEqual(speakReplies, [0])
     XCTAssertEqual(synthReplies, [0])
+    XCTAssertTrue(newSpeakReplies.isEmpty, "Late synth didCancel must not cancel a newly started speak")
     XCTAssertFalse(plugin.isSynthesizing)
   }
 
