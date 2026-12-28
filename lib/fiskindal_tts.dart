@@ -42,7 +42,7 @@ const String iosAudioModeVideoRecording = 'iosAudioModeVideoRecording';
 const String iosAudioModeVoiceChat = 'iosAudioModeVoiceChat';
 const String iosAudioModeVoicePrompt = 'iosAudioModeVoicePrompt';
 
-enum TextToSpeechPlatform { android, ios }
+enum TextToSpeechPlatform { android, ios, macos, windows, web }
 
 /// Audio session category identifiers for iOS.
 ///
@@ -327,7 +327,7 @@ class SpeechRateValidRange {
 
 // Provides Platform specific TTS services (Android: TextToSpeech, IOS: AVSpeechSynthesizer)
 class FlutterTts {
-  static const MethodChannel _channel = MethodChannel('flutter_tts');
+  static const MethodChannel _channel = MethodChannel('com.fiskindal.fiskindal_tts');
 
   VoidCallback? startHandler;
   VoidCallback? completionHandler;
@@ -446,7 +446,7 @@ class FlutterTts {
       IosTextToSpeechAudioMode.voiceChat: iosAudioModeVoiceChat,
       IosTextToSpeechAudioMode.voicePrompt: iosAudioModeVoicePrompt,
     };
-    if (!Platform.isIOS) return;
+    if (kIsWeb || !Platform.isIOS) return;
     try {
       return await _channel
           .invokeMethod<dynamic>('setIosAudioCategory', <String, dynamic>{
@@ -463,9 +463,8 @@ class FlutterTts {
 
   /// [Future] which invokes the platform specific method for setEngine
   /// ***Android supported only***
-  Future<dynamic> setEngine(String engine) async {
-    await _channel.invokeMethod('setEngine', engine);
-  }
+  Future<dynamic> setEngine(String engine) async =>
+      await _channel.invokeMethod('setEngine', engine);
 
   /// [Future] which invokes the platform specific method for setPitch
   /// 1.0 is default and ranges from .5 to 2.0

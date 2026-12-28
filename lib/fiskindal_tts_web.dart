@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 
@@ -11,7 +10,7 @@ import 'interop_types.dart';
 enum TtsState { playing, stopped, paused, continued }
 
 class FlutterTtsPlugin {
-  static const String platformChannel = "flutter_tts";
+  static const String platformChannel = "com.fiskindal.fiskindal_tts";
   static late MethodChannel channel;
   bool awaitSpeakCompletion = false;
 
@@ -51,6 +50,11 @@ class FlutterTtsPlugin {
   }
 
   void _listeners() {
+    synth.onVoicesChanged = (JSAny e) {
+      _setVoices();
+      _setLanguages();
+    }.toJS;
+
     utterance.onStart = (JSAny e) {
       ttsState = TtsState.playing;
       channel.invokeMethod("speak.onStart", null);
@@ -72,10 +76,10 @@ class FlutterTtsPlugin {
     // });
     utterance.onEnd = (JSAny e) {
       ttsState = TtsState.stopped;
-      if (_speechCompleter != null) {
-        _speechCompleter?.complete();
-        _speechCompleter = null;
+      if (_speechCompleter != null && !_speechCompleter!.isCompleted) {
+        _speechCompleter!.complete(1);
       }
+      _speechCompleter = null;
       t?.cancel();
       channel.invokeMethod("speak.onComplete", null);
     }.toJS;
@@ -92,26 +96,29 @@ class FlutterTtsPlugin {
 
     utterance.onError = (JSObject event) {
       ttsState = TtsState.stopped;
-      if (_speechCompleter != null) {
-        _speechCompleter = null;
+      if (_speechCompleter != null && !_speechCompleter!.isCompleted) {
+        _speechCompleter!.complete(0);
       }
+      _speechCompleter = null;
       t?.cancel();
-      print(event); // Log the entire event object to get more details
-      channel.invokeMethod("speak.onError", event["error"]);
+      channel.invokeMethod("speak.onError", event["error"]?.dartify());
     }.toJS;
 
     utterance.onBoundary = (JSObject event) {
-      int charIndex = event['charIndex'] as int;
-      String name = event['name'] as String;
+      final charIndexJs = event['charIndex'];
+      final nameJs = event['name'];
+      if (charIndexJs == null || nameJs == null) return;
+      final int charIndex = (charIndexJs as JSNumber).toDartInt;
+      final String name = (nameJs as JSString).toDart;
       if (name == 'sentence') return;
-      String text = utterance['text'] as String;
+      final String text = utterance.text;
       int endIndex = charIndex;
       while (endIndex < text.length &&
           !RegExp(r'[\s,.!?]').hasMatch(text[endIndex])) {
         endIndex++;
       }
-      String word = text.substring(charIndex, endIndex);
-      Map<String, dynamic> progressArgs = {
+      final String word = text.substring(charIndex, endIndex);
+      final Map<String, dynamic> progressArgs = {
         'text': text,
         'start': charIndex,
         'end': endIndex,
@@ -153,8 +160,11 @@ class FlutterTtsPlugin {
         return getVoices();
       case 'setVoice':
         final tmpVoiceMap =
-            Map<String, String>.from(call.arguments as LinkedHashMap);
+            Map<String, String>.from(call.arguments as Map<dynamic, dynamic>);
         return _setVoice(tmpVoiceMap);
+      case 'clearVoice':
+        utterance.voice = null;
+        return 1;
       case 'setSpeechRate':
         final rate = call.arguments as double;
         _setRate(rate);
@@ -170,10 +180,17 @@ class FlutterTtsPlugin {
       case 'isLanguageAvailable':
         final lang = call.arguments as String;
         return _isLanguageAvailable(lang);
+      case 'getSpeechRateValidRange':
+        return <String, String>{
+          'min': '0.1',
+          'normal': '1.0',
+          'max': '10.0',
+          'platform': 'web',
+        };
       default:
         throw PlatformException(
             code: 'Unimplemented',
-            details: "The flutter_tts plugin for web doesn't implement "
+            details: "The fiskindal_tts plugin for web doesn't implement "
                 "the method '${call.method}'");
     }
   }
@@ -193,7 +210,13 @@ class FlutterTtsPlugin {
   void _stop() {
     if (ttsState != TtsState.stopped) {
       synth.cancel();
+      ttsState = TtsState.stopped;
     }
+    if (_speechCompleter != null && !_speechCompleter!.isCompleted) {
+      _speechCompleter!.complete(0);
+    }
+    _speechCompleter = null;
+    t?.cancel();
   }
 
   void _pause() {
@@ -215,14 +238,16 @@ class FlutterTtsPlugin {
     }
   }
 
-  void _setVoice(Map<String?, String?> voice) {
+  int _setVoice(Map<String?, String?> voice) {
     var tmpVoices = synth.getVoices().toDart;
     var targetList = tmpVoices.where((e) {
       return voice["name"] == e.name && voice["locale"] == e.lang;
     });
     if (targetList.isNotEmpty) {
       utterance.voice = targetList.first;
+      return 1;
     }
+    return 0;
   }
 
   bool _isLanguageAvailable(String? language) {

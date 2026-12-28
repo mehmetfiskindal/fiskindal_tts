@@ -1,30 +1,48 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility that Flutter provides. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:flutter_tts_example/main.dart';
+import 'package:fiskindal_tts_example/main.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(MyApp());
+  TestWidgetsFlutterBinding.ensureInitialized();
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+  const MethodChannel channel = MethodChannel('com.fiskindal.fiskindal_tts');
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+  setUp(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (MethodCall methodCall) async {
+      switch (methodCall.method) {
+        case 'getLanguages':
+          return <String>['en-US'];
+        case 'getEngines':
+          return <String>['com.google.android.tts'];
+        case 'getDefaultEngine':
+          return 'com.google.android.tts';
+        case 'getDefaultVoice':
+          return <String, String>{'name': 'en-us', 'locale': 'en-US'};
+        case 'getVoices':
+          return <Map<String, String>>[
+            {'name': 'en-us', 'locale': 'en-US'},
+          ];
+        case 'isLanguageInstalled':
+          return true;
+        case 'getMaxSpeechInputLength':
+          return 4000;
+        default:
+          return 1;
+      }
+    });
+  });
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+  });
+
+  testWidgets('Flutter TTS example app renders', (WidgetTester tester) async {
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    expect(find.text('Flutter TTS'), findsOneWidget);
   });
 }

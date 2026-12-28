@@ -35,7 +35,7 @@ public class SwiftFlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizer
   }
 
   public static func register(with registrar: FlutterPluginRegistrar) {
-    let channel = FlutterMethodChannel(name: "flutter_tts", binaryMessenger: registrar.messenger())
+    let channel = FlutterMethodChannel(name: "com.fiskindal.fiskindal_tts", binaryMessenger: registrar.messenger())
     let instance = SwiftFlutterTtsPlugin(channel: channel)
     registrar.addMethodCallDelegate(instance, channel: channel)
   }
@@ -221,19 +221,23 @@ public class SwiftFlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizer
         }
 
 
-          try! output!.write(from: pcmBuffer)
+          do {
+            try output?.write(from: pcmBuffer)
+          } catch {
+            NSLog("Error writing AVAudioPCMBuffer: \(error.localizedDescription)")
+            failed = true
+            return
+          }
         }
       }
     } else {
         result("Unsupported iOS version")
-    }
-    if failed {
-        result(0)
+        return
     }
     if self.awaitSynthCompletion {
       self.synthResult = result
     } else {
-      result(1)
+      result(failed ? 0 : 1)
     }
   }
 
@@ -269,7 +273,7 @@ public class SwiftFlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizer
   }
 
   private func setPitch(pitch: Float, result: FlutterResult) {
-    if (volume >= 0.5 && volume <= 2.0) {
+    if (pitch >= 0.5 && pitch <= 2.0) {
       self.pitch = pitch
       result(1)
     } else {
@@ -462,6 +466,14 @@ public class SwiftFlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizer
   }
 
   public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+    if self.awaitSpeakCompletion, let speakResult = self.speakResult {
+      speakResult(0)
+      self.speakResult = nil
+    }
+    if self.awaitSynthCompletion, let synthResult = self.synthResult {
+      synthResult(0)
+      self.synthResult = nil
+    }
     self.channel.invokeMethod("speak.onCancel", arguments: nil)
   }
 
@@ -487,6 +499,8 @@ extension AVSpeechSynthesisVoiceQuality {
             return "premium"
         case .enhanced:
             return "enhanced"
+        @unknown default:
+            return "unknown"
         }
     }
 }
@@ -501,6 +515,8 @@ extension AVSpeechSynthesisVoiceGender {
             return "female"
         case .unspecified:
             return "unspecified"
+        @unknown default:
+            return "unknown"
         }
     }
 }

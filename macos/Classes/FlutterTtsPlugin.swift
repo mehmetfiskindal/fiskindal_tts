@@ -15,8 +15,8 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
   var voice: AVSpeechSynthesisVoice?
   var awaitSpeakCompletion: Bool = false
   var awaitSynthCompletion: Bool = false
-  var speakResult: FlutterResult!
-  var synthResult: FlutterResult!
+  var speakResult: FlutterResult? = nil
+  var synthResult: FlutterResult? = nil
 
   var channel = FlutterMethodChannel()
   init(channel: FlutterMethodChannel) {
@@ -33,7 +33,7 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
   }
 
   public static func register(with registrar: FlutterPluginRegistrar) {
-    let channel = FlutterMethodChannel(name: "flutter_tts", binaryMessenger: registrar.messenger)
+    let channel = FlutterMethodChannel(name: "com.fiskindal.fiskindal_tts", binaryMessenger: registrar.messenger)
     let instance = FlutterTtsPlugin(channel: channel)
     registrar.addMethodCallDelegate(instance, channel: channel)
   }
@@ -54,12 +54,13 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
       break
     case "synthesizeToFile":
       guard let args = call.arguments as? [String: Any] else {
-        result("iOS could not recognize flutter arguments in method: (sendParams)")
+        result("macOS could not recognize flutter arguments in method: (sendParams)")
         return
       }
       let text = args["text"] as! String
       let fileName = args["fileName"] as! String
-      self.synthesizeToFile(text: text, fileName: fileName, result: result)
+      let isFullPath = (args["isFullPath"] as? Bool) ?? false
+      self.synthesizeToFile(text: text, fileName: fileName, isFullPath: isFullPath, result: result)
       break
     case "pause":
       self.pause(result: result)
@@ -100,10 +101,14 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
       break
     case "setVoice":
       guard let args = call.arguments as? [String: String] else {
-        result("iOS could not recognize flutter arguments in method: (sendParams)")
+        result("macOS could not recognize flutter arguments in method: (sendParams)")
         return
       }
       self.setVoice(voice: args, result: result)
+      break
+    case "clearVoice":
+      self.clearVoice()
+      result(1)
       break
     case "autoStopSharedSession":
       // MacOS does not have a shared audio session so just accept the call
@@ -145,12 +150,20 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
     }
   }
   
-  private func synthesizeToFile(text: String, fileName: String, result: @escaping FlutterResult) {
+  private func synthesizeToFile(text: String, fileName: String, isFullPath: Bool, result: @escaping FlutterResult) {
     var output: AVAudioFile?
     var failed = false
     let utterance = AVSpeechUtterance(string: text)
+    if self.voice != nil {
+      utterance.voice = self.voice!
+    } else {
+      utterance.voice = AVSpeechSynthesisVoice(language: self.language)
+    }
+    utterance.rate = self.rate
+    utterance.volume = self.volume
+    utterance.pitchMultiplier = self.pitch
 
-    if #available(iOS 13.0, *) {
+    if #available(macOS 10.15, *) {
       self.synthesizer.write(utterance) { (buffer: AVAudioBuffer) in
         guard let pcmBuffer = buffer as? AVAudioPCMBuffer else {
             NSLog("unknow buffer type: \(buffer)")
@@ -161,7 +174,12 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
             // finished
         } else {
           // append buffer to file
-          let fileURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!.appendingPathComponent(fileName)
+          let fileURL: URL
+          if isFullPath {
+            fileURL = URL(fileURLWithPath: fileName)
+          } else {
+            fileURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!.appendingPathComponent(fileName)
+          }
           NSLog("Saving utterance to file: \(fileURL.absoluteString)")
             
           if output == nil {
@@ -178,19 +196,23 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
             }
           }
             
-          try! output!.write(from: pcmBuffer)
+          do {
+            try output?.write(from: pcmBuffer)
+          } catch {
+            NSLog("Error writing AVAudioPCMBuffer: \(error.localizedDescription)")
+            failed = true
+            return
+          }
         }
       }
     } else {
-        result("Unsupported iOS version")
-    }
-    if failed {
-        result(0)
+        result("Unsupported macOS version")
+        return
     }
     if self.awaitSynthCompletion {
       self.synthResult = result
     } else {
-      result(1)
+      result(failed ? 0 : 1)
     }
   }
 
@@ -226,7 +248,7 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
   }
 
   private func setPitch(pitch: Float, result: FlutterResult) {
-    if (volume >= 0.5 && volume <= 2.0) {
+    if (pitch >= 0.5 && pitch <= 2.0) {
       self.pitch = pitch
       result(1)
     } else {
@@ -247,7 +269,7 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
       "min": String(AVSpeechUtteranceMinimumSpeechRate),
       "normal": String(AVSpeechUtteranceDefaultSpeechRate),
       "max": String(AVSpeechUtteranceMaximumSpeechRate),
-      "platform": "ios"
+      "platform": "macos"
     ]
     result(validSpeechRateRange)
   }
@@ -285,7 +307,7 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
 
 
   private func setVoice(voice: [String: String], result: FlutterResult) {
-      if #available(iOS 9.0, *) {
+      if #available(macOS 10.15, *) {
           // Check if identifier exists and is not empty
           if let identifier = voice["identifier"], !identifier.isEmpty {
               // Find the voice by identifier
@@ -344,12 +366,18 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
       }
   }
 
+  private func clearVoice() {
+    self.voice = nil
+  }
+
   public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-    if self.awaitSpeakCompletion {
-      self.speakResult(1)
+    if self.awaitSpeakCompletion, let speakResult = self.speakResult {
+      speakResult(1)
+      self.speakResult = nil
     }
-    if self.awaitSynthCompletion {
-      self.synthResult(1)
+    if self.awaitSynthCompletion, let synthResult = self.synthResult {
+      synthResult(1)
+      self.synthResult = nil
     }
     self.channel.invokeMethod("speak.onComplete", arguments: nil)
   }
@@ -367,6 +395,14 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
   }
 
   public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+    if self.awaitSpeakCompletion, let speakResult = self.speakResult {
+      speakResult(0)
+      self.speakResult = nil
+    }
+    if self.awaitSynthCompletion, let synthResult = self.synthResult {
+      synthResult(0)
+      self.synthResult = nil
+    }
     self.channel.invokeMethod("speak.onCancel", arguments: nil)
   }
 
@@ -392,6 +428,8 @@ extension AVSpeechSynthesisVoiceQuality {
             return "premium"
         case .enhanced:
             return "enhanced"
+        @unknown default:
+            return "unknown"
         }
     }
 }
@@ -406,6 +444,8 @@ extension AVSpeechSynthesisVoiceGender {
             return "female"
         case .unspecified:
             return "unspecified"
+        @unknown default:
+            return "unknown"
         }
     }
 }
