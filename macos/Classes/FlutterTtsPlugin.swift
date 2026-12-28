@@ -14,6 +14,8 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
   var awaitSynthCompletion: Bool = false
   var isSynthesizing: Bool = false
   var synthGeneration: UInt64 = 0
+  var activeSynthUtterance: AVSpeechUtterance? = nil
+  var activeSynthOutput: AVAudioFile? = nil
   var speakResult: FlutterResult? = nil
   var synthResult: FlutterResult? = nil
 
@@ -48,6 +50,8 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
       return
     }
     self.isSynthesizing = false
+    self.activeSynthUtterance = nil
+    self.activeSynthOutput = nil
     let pending = self.synthResult
     self.synthResult = nil
     pending?(value)
@@ -211,7 +215,6 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
       fileURL = docDir.appendingPathComponent(fileName)
     }
 
-    var output: AVAudioFile?
     var failed = false
     let utterance = AVSpeechUtterance(string: text)
     if let selectedVoice = self.voice {
@@ -226,6 +229,8 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
     self.isSynthesizing = true
     self.synthGeneration &+= 1
     let currentGeneration = self.synthGeneration
+    self.activeSynthUtterance = utterance
+    self.activeSynthOutput = nil
     if self.awaitSynthCompletion {
       self.synthResult = result
     } else {
@@ -238,9 +243,8 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
       guard let pcmBuffer = buffer as? AVAudioPCMBuffer else {
         NSLog("Unknown buffer type: \(buffer)")
         failed = true
-        output = nil
         DispatchQueue.main.async {
-          guard self.synthGeneration == currentGeneration else { return }
+          guard self.synthGeneration == currentGeneration, self.isSynthesizing else { return }
           self.completeSynthResult(0, generation: currentGeneration)
           self.channel.invokeMethod("synth.onError", arguments: "Unknown audio buffer type")
         }
@@ -248,16 +252,15 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
       }
 
       if pcmBuffer.frameLength == 0 {
-        output = nil
         DispatchQueue.main.async {
-          guard self.synthGeneration == currentGeneration else { return }
+          guard self.synthGeneration == currentGeneration, self.isSynthesizing else { return }
           self.completeSynthResult(1, generation: currentGeneration)
           self.channel.invokeMethod("synth.onComplete", arguments: nil)
         }
         return
       }
 
-      if output == nil {
+      if self.activeSynthOutput == nil {
         do {
           if #available(macOS 14.0, *) {
             guard let audioFormat = AVAudioFormat(
@@ -269,15 +272,15 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
               NSLog("Error creating audio format for macOS 14+")
               failed = true
               DispatchQueue.main.async {
-                guard self.synthGeneration == currentGeneration else { return }
+                guard self.synthGeneration == currentGeneration, self.isSynthesizing else { return }
                 self.completeSynthResult(0, generation: currentGeneration)
                 self.channel.invokeMethod("synth.onError", arguments: "Error creating audio format")
               }
               return
             }
-            output = try AVAudioFile(forWriting: fileURL, settings: audioFormat.settings)
+            self.activeSynthOutput = try AVAudioFile(forWriting: fileURL, settings: audioFormat.settings)
           } else {
-            output = try AVAudioFile(
+            self.activeSynthOutput = try AVAudioFile(
               forWriting: fileURL,
               settings: pcmBuffer.format.settings,
               commonFormat: .pcmFormatFloat32,
@@ -288,7 +291,7 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
           NSLog("Error creating AVAudioFile: \(error.localizedDescription)")
           failed = true
           DispatchQueue.main.async {
-            guard self.synthGeneration == currentGeneration else { return }
+            guard self.synthGeneration == currentGeneration, self.isSynthesizing else { return }
             self.completeSynthResult(0, generation: currentGeneration)
             self.channel.invokeMethod("synth.onError", arguments: error.localizedDescription)
           }
@@ -297,13 +300,12 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
       }
 
       do {
-        try output?.write(from: pcmBuffer)
+        try self.activeSynthOutput?.write(from: pcmBuffer)
       } catch {
         NSLog("Error writing AVAudioPCMBuffer: \(error.localizedDescription)")
         failed = true
-        output = nil
         DispatchQueue.main.async {
-          guard self.synthGeneration == currentGeneration else { return }
+          guard self.synthGeneration == currentGeneration, self.isSynthesizing else { return }
           self.completeSynthResult(0, generation: currentGeneration)
           self.channel.invokeMethod("synth.onError", arguments: error.localizedDescription)
         }
@@ -454,6 +456,13 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
   }
 
   public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+    if utterance === self.activeSynthUtterance {
+      if self.isSynthesizing {
+        self.completeSynthResult(1)
+        self.channel.invokeMethod("synth.onComplete", arguments: nil)
+      }
+      return
+    }
     if self.awaitSpeakCompletion {
       self.completeSpeakResult(1)
     }
@@ -473,6 +482,12 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
   }
 
   public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+    if utterance === self.activeSynthUtterance {
+      if self.isSynthesizing {
+        self.completeSynthResult(0)
+      }
+      return
+    }
     if self.awaitSpeakCompletion {
       self.completeSpeakResult(0)
     }
