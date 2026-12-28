@@ -3,9 +3,6 @@ import Foundation
 import AVFoundation
 
 public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDelegate {
-  final var iosAudioCategoryKey = "iosAudioCategoryKey"
-  final var iosAudioCategoryOptionsKey = "iosAudioCategoryOptionsKey"
-  
   let synthesizer = AVSpeechSynthesizer()
   var language: String = AVSpeechSynthesisVoice.currentLanguageCode()
   var rate: Float = AVSpeechUtteranceDefaultSpeechRate
@@ -15,6 +12,7 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
   var voice: AVSpeechSynthesisVoice?
   var awaitSpeakCompletion: Bool = false
   var awaitSynthCompletion: Bool = false
+  var isSynthesizing: Bool = false
   var speakResult: FlutterResult? = nil
   var synthResult: FlutterResult? = nil
 
@@ -38,82 +36,112 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
     registrar.addMethodCallDelegate(instance, channel: channel)
   }
 
+  private func completeSpeakResult(_ value: Int) {
+    let pending = self.speakResult
+    self.speakResult = nil
+    pending?(value)
+  }
+
+  private func completeSynthResult(_ value: Int) {
+    self.isSynthesizing = false
+    let pending = self.synthResult
+    self.synthResult = nil
+    pending?(value)
+  }
+
+  private func invalidArgumentsError(_ method: String) -> FlutterError {
+    return FlutterError(
+      code: "INVALID_ARGUMENTS",
+      message: "macOS could not recognize flutter arguments in method: \(method)",
+      details: nil
+    )
+  }
+
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
     case "speak":
-      let text: String = call.arguments as! String
-      self.speak(text: text, result: result)
-      break
-    case "awaitSpeakCompletion":
-      self.awaitSpeakCompletion = call.arguments as! Bool
-      result(1)
-      break
-    case "awaitSynthCompletion":
-      self.awaitSynthCompletion = call.arguments as! Bool
-      result(1)
-      break
-    case "synthesizeToFile":
-      guard let args = call.arguments as? [String: Any] else {
-        result("macOS could not recognize flutter arguments in method: (sendParams)")
+      guard let text = call.arguments as? String else {
+        result(invalidArgumentsError(call.method))
         return
       }
-      let text = args["text"] as! String
-      let fileName = args["fileName"] as! String
+      self.speak(text: text, result: result)
+    case "awaitSpeakCompletion":
+      guard let awaitCompletion = call.arguments as? Bool else {
+        result(invalidArgumentsError(call.method))
+        return
+      }
+      self.awaitSpeakCompletion = awaitCompletion
+      result(1)
+    case "awaitSynthCompletion":
+      guard let awaitCompletion = call.arguments as? Bool else {
+        result(invalidArgumentsError(call.method))
+        return
+      }
+      self.awaitSynthCompletion = awaitCompletion
+      result(1)
+    case "synthesizeToFile":
+      guard let args = call.arguments as? [String: Any],
+            let text = args["text"] as? String,
+            let fileName = args["fileName"] as? String else {
+        result(invalidArgumentsError(call.method))
+        return
+      }
       let isFullPath = (args["isFullPath"] as? Bool) ?? false
       self.synthesizeToFile(text: text, fileName: fileName, isFullPath: isFullPath, result: result)
-      break
     case "pause":
       self.pause(result: result)
-      break
     case "setLanguage":
-      let language: String = call.arguments as! String
+      guard let language = call.arguments as? String else {
+        result(invalidArgumentsError(call.method))
+        return
+      }
       self.setLanguage(language: language, result: result)
-      break
     case "setSpeechRate":
-      let rate: Double = call.arguments as! Double
+      guard let rate = call.arguments as? Double else {
+        result(invalidArgumentsError(call.method))
+        return
+      }
       self.setRate(rate: Float(rate))
       result(1)
-      break
     case "setVolume":
-      let volume: Double = call.arguments as! Double
+      guard let volume = call.arguments as? Double else {
+        result(invalidArgumentsError(call.method))
+        return
+      }
       self.setVolume(volume: Float(volume), result: result)
-      break
     case "setPitch":
-      let pitch: Double = call.arguments as! Double
+      guard let pitch = call.arguments as? Double else {
+        result(invalidArgumentsError(call.method))
+        return
+      }
       self.setPitch(pitch: Float(pitch), result: result)
-      break
     case "stop":
       self.stop()
       result(1)
-      break
     case "getLanguages":
       self.getLanguages(result: result)
-      break
     case "getSpeechRateValidRange":
       self.getSpeechRateValidRange(result: result)
-      break
     case "isLanguageAvailable":
-      let language: String = call.arguments as! String
+      guard let language = call.arguments as? String else {
+        result(invalidArgumentsError(call.method))
+        return
+      }
       self.isLanguageAvailable(language: language, result: result)
-      break
     case "getVoices":
       self.getVoices(result: result)
-      break
     case "setVoice":
       guard let args = call.arguments as? [String: String] else {
-        result("macOS could not recognize flutter arguments in method: (sendParams)")
+        result(invalidArgumentsError(call.method))
         return
       }
       self.setVoice(voice: args, result: result)
-      break
     case "clearVoice":
       self.clearVoice()
       result(1)
-      break
     case "autoStopSharedSession":
-      // MacOS does not have a shared audio session so just accept the call
+      // macOS does not have a shared audio session so just accept the call
       result(1)
-      break
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -123,6 +151,7 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
     if (self.synthesizer.isPaused) {
       if (self.synthesizer.continueSpeaking()) {
         if self.awaitSpeakCompletion {
+          self.completeSpeakResult(0)
           self.speakResult = result
         } else {
           result(1)
@@ -132,30 +161,48 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
       }
     } else {
       let utterance = AVSpeechUtterance(string: text)
-      if self.voice != nil {
-        utterance.voice = self.voice!
+      if let selectedVoice = self.voice {
+        utterance.voice = selectedVoice
       } else {
         utterance.voice = AVSpeechSynthesisVoice(language: self.language)
       }
       utterance.rate = self.rate
       utterance.volume = self.volume
       utterance.pitchMultiplier = self.pitch
-      
-      self.synthesizer.speak(utterance)
+
       if self.awaitSpeakCompletion {
+        self.completeSpeakResult(0)
         self.speakResult = result
-      } else {
+      }
+      self.synthesizer.speak(utterance)
+      if !self.awaitSpeakCompletion {
         result(1)
       }
     }
   }
-  
+
   private func synthesizeToFile(text: String, fileName: String, isFullPath: Bool, result: @escaping FlutterResult) {
+    if self.isSynthesizing {
+      result(0)
+      return
+    }
+
+    let fileURL: URL
+    if isFullPath {
+      fileURL = URL(fileURLWithPath: fileName)
+    } else {
+      guard let docDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+        result(0)
+        return
+      }
+      fileURL = docDir.appendingPathComponent(fileName)
+    }
+
     var output: AVAudioFile?
     var failed = false
     let utterance = AVSpeechUtterance(string: text)
-    if self.voice != nil {
-      utterance.voice = self.voice!
+    if let selectedVoice = self.voice {
+      utterance.voice = selectedVoice
     } else {
       utterance.voice = AVSpeechSynthesisVoice(language: self.language)
     }
@@ -163,56 +210,84 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
     utterance.volume = self.volume
     utterance.pitchMultiplier = self.pitch
 
-    if #available(macOS 10.15, *) {
-      self.synthesizer.write(utterance) { (buffer: AVAudioBuffer) in
-        guard let pcmBuffer = buffer as? AVAudioPCMBuffer else {
-            NSLog("unknow buffer type: \(buffer)")
-            failed = true
-            return
-        }
-        if pcmBuffer.frameLength == 0 {
-            // finished
-        } else {
-          // append buffer to file
-          let fileURL: URL
-          if isFullPath {
-            fileURL = URL(fileURLWithPath: fileName)
-          } else {
-            fileURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!.appendingPathComponent(fileName)
-          }
-          NSLog("Saving utterance to file: \(fileURL.absoluteString)")
-            
-          if output == nil {
-            do {
-              output = try AVAudioFile(
-              forWriting: fileURL,
-              settings: pcmBuffer.format.settings, 
-              commonFormat: .pcmFormatFloat32,
-              interleaved: false)
-            } catch {
-                NSLog(error.localizedDescription)
-                failed = true
-                return
-            }
-          }
-            
-          do {
-            try output?.write(from: pcmBuffer)
-          } catch {
-            NSLog("Error writing AVAudioPCMBuffer: \(error.localizedDescription)")
-            failed = true
-            return
-          }
-        }
-      }
-    } else {
-        result("Unsupported macOS version")
-        return
-    }
+    self.isSynthesizing = true
     if self.awaitSynthCompletion {
       self.synthResult = result
     } else {
-      result(failed ? 0 : 1)
+      result(1)
+    }
+
+    self.synthesizer.write(utterance) { [weak self] (buffer: AVAudioBuffer) in
+      guard let self = self else { return }
+      if failed { return }
+      guard let pcmBuffer = buffer as? AVAudioPCMBuffer else {
+        NSLog("Unknown buffer type: \(buffer)")
+        failed = true
+        output = nil
+        DispatchQueue.main.async {
+          self.completeSynthResult(0)
+          self.channel.invokeMethod("synth.onError", arguments: "Unknown audio buffer type")
+        }
+        return
+      }
+
+      if pcmBuffer.frameLength == 0 {
+        output = nil
+        DispatchQueue.main.async {
+          self.completeSynthResult(1)
+          self.channel.invokeMethod("synth.onComplete", arguments: nil)
+        }
+        return
+      }
+
+      if output == nil {
+        do {
+          if #available(macOS 14.0, *) {
+            guard let audioFormat = AVAudioFormat(
+              commonFormat: .pcmFormatFloat32,
+              sampleRate: pcmBuffer.format.sampleRate,
+              channels: 1,
+              interleaved: false
+            ) else {
+              NSLog("Error creating audio format for macOS 14+")
+              failed = true
+              DispatchQueue.main.async {
+                self.completeSynthResult(0)
+                self.channel.invokeMethod("synth.onError", arguments: "Error creating audio format")
+              }
+              return
+            }
+            output = try AVAudioFile(forWriting: fileURL, settings: audioFormat.settings)
+          } else {
+            output = try AVAudioFile(
+              forWriting: fileURL,
+              settings: pcmBuffer.format.settings,
+              commonFormat: .pcmFormatFloat32,
+              interleaved: false
+            )
+          }
+        } catch {
+          NSLog("Error creating AVAudioFile: \(error.localizedDescription)")
+          failed = true
+          DispatchQueue.main.async {
+            self.completeSynthResult(0)
+            self.channel.invokeMethod("synth.onError", arguments: error.localizedDescription)
+          }
+          return
+        }
+      }
+
+      do {
+        try output?.write(from: pcmBuffer)
+      } catch {
+        NSLog("Error writing AVAudioPCMBuffer: \(error.localizedDescription)")
+        failed = true
+        output = nil
+        DispatchQueue.main.async {
+          self.completeSynthResult(0)
+          self.channel.invokeMethod("synth.onError", arguments: error.localizedDescription)
+        }
+      }
     }
   }
 
@@ -258,6 +333,7 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
     
   private func stop() {
     self.synthesizer.stopSpeaking(at: AVSpeechBoundary.immediate)
+    self.completeSpeakResult(0)
   }
 
   private func getLanguages(result: FlutterResult) {
@@ -283,87 +359,72 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
   }
 
   private func getVoices(result: FlutterResult) {
-    if #available(macOS 10.15, *) {
-      let voices = NSMutableArray()
-      var voiceDict: [String: String] = [:]
-      for voice in AVSpeechSynthesisVoice.speechVoices() {
-        voiceDict["name"] = voice.name
-        voiceDict["locale"] = voice.language
-        voiceDict["quality"] = voice.quality.stringValue
-        if #available(macOS 10.15, *) {
-          voiceDict["gender"] = voice.gender.stringValue
-        }
-        voiceDict["identifier"] = voice.identifier
-        voices.add(voiceDict)
-      }
-      result(voices)
-    } else {
-      // Since voice selection is not supported below iOS 9, make voice getter and setter
-      // have the same bahavior as language selection.
-      getLanguages(result: result)
+    let voices = NSMutableArray()
+    var voiceDict: [String: String] = [:]
+    for voice in AVSpeechSynthesisVoice.speechVoices() {
+      voiceDict["name"] = voice.name
+      voiceDict["locale"] = voice.language
+      voiceDict["quality"] = voice.quality.stringValue
+      voiceDict["gender"] = voice.gender.stringValue
+      voiceDict["identifier"] = voice.identifier
+      voices.add(voiceDict)
     }
+    result(voices)
   }
 
-
-
   private func setVoice(voice: [String: String], result: FlutterResult) {
-      if #available(macOS 10.15, *) {
-          // Check if identifier exists and is not empty
-          if let identifier = voice["identifier"], !identifier.isEmpty {
-              // Find the voice by identifier
-              if let selectedVoice = AVSpeechSynthesisVoice(identifier: identifier) {
-                  self.voice = selectedVoice
-                  self.language = selectedVoice.language
-                  result(1)
-                  return
-              }
-          }
-          
-          // If no valid identifier, search by name and locale, then prioritize by quality
-          if let name = voice["name"], let locale = voice["locale"] {
-              let matchingVoices = AVSpeechSynthesisVoice.speechVoices().filter { $0.name == name && $0.language == locale }
-              
-              if !matchingVoices.isEmpty {
-                  // Sort voices by quality: premium (if available) > enhanced > others
-                  let sortedVoices = matchingVoices.sorted { (voice1, voice2) -> Bool in
-                      let quality1 = voice1.quality
-                      let quality2 = voice2.quality
-                      
-                      // macOS 13.0+ supports premium quality
-                      if #available(macOS 13.0, *) {
-                          if quality1 == .premium {
-                              return true
-                          } else if quality1 == .enhanced && quality2 != .premium {
-                              return true
-                          } else {
-                              return false
-                          }
-                      } else {
-                          // Fallback for macOS versions before 13.0 (no premium)
-                          if quality1 == .enhanced {
-                              return true
-                          } else {
-                              return false
-                          }
-                      }
-                  }
-                  
-                  // Select the highest quality voice
-                  if let selectedVoice = sortedVoices.first {
-                      self.voice = selectedVoice
-                      self.language = selectedVoice.language
-                      result(1)
-                      return
-                  }
-              }
-          }
-          
-          // No matching voice found
-          result(0)
-      } else {
-          // Handle older iOS versions if needed
-          setLanguage(language: voice["name"]!, result: result)
+    // Check if identifier exists and is not empty
+    if let identifier = voice["identifier"], !identifier.isEmpty {
+      // Find the voice by identifier
+      if let selectedVoice = AVSpeechSynthesisVoice(identifier: identifier) {
+        self.voice = selectedVoice
+        self.language = selectedVoice.language
+        result(1)
+        return
       }
+    }
+
+    // If no valid identifier, search by name and locale, then prioritize by quality
+    if let name = voice["name"], let locale = voice["locale"] {
+      let matchingVoices = AVSpeechSynthesisVoice.speechVoices().filter { $0.name == name && $0.language == locale }
+
+      if !matchingVoices.isEmpty {
+        // Sort voices by quality: premium (if available) > enhanced > others
+        let sortedVoices = matchingVoices.sorted { (voice1, voice2) -> Bool in
+          let quality1 = voice1.quality
+          let quality2 = voice2.quality
+
+          // macOS 13.0+ supports premium quality
+          if #available(macOS 13.0, *) {
+            if quality1 == .premium {
+              return true
+            } else if quality1 == .enhanced && quality2 != .premium {
+              return true
+            } else {
+              return false
+            }
+          } else {
+            // Fallback for macOS versions before 13.0 (no premium)
+            if quality1 == .enhanced {
+              return true
+            } else {
+              return false
+            }
+          }
+        }
+
+        // Select the highest quality voice
+        if let selectedVoice = sortedVoices.first {
+          self.voice = selectedVoice
+          self.language = selectedVoice.language
+          result(1)
+          return
+        }
+      }
+    }
+
+    // No matching voice found
+    result(0)
   }
 
   private func clearVoice() {
@@ -371,13 +432,11 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
   }
 
   public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-    if self.awaitSpeakCompletion, let speakResult = self.speakResult {
-      speakResult(1)
-      self.speakResult = nil
+    if self.awaitSpeakCompletion {
+      self.completeSpeakResult(1)
     }
-    if self.awaitSynthCompletion, let synthResult = self.synthResult {
-      synthResult(1)
-      self.synthResult = nil
+    if self.awaitSynthCompletion {
+      self.completeSynthResult(1)
     }
     self.channel.invokeMethod("speak.onComplete", arguments: nil)
   }
@@ -395,13 +454,11 @@ public class FlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizerDeleg
   }
 
   public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-    if self.awaitSpeakCompletion, let speakResult = self.speakResult {
-      speakResult(0)
-      self.speakResult = nil
+    if self.awaitSpeakCompletion {
+      self.completeSpeakResult(0)
     }
-    if self.awaitSynthCompletion, let synthResult = self.synthResult {
-      synthResult(0)
-      self.synthResult = nil
+    if self.awaitSynthCompletion {
+      self.completeSynthResult(0)
     }
     self.channel.invokeMethod("speak.onCancel", arguments: nil)
   }
