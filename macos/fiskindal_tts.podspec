@@ -19,5 +19,9 @@ Pod::Spec.new do |s|
     s.platform = :osx, '10.15'
     s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
     s.swift_version = '5.0'
+
+    s.test_spec 'Tests' do |test_spec|
+      test_spec.source_files = 'Tests/**/*'
+    end
   
   end

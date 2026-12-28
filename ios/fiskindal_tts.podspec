@@ -19,5 +19,9 @@ A flutter text to speech plugin
   s.ios.deployment_target = '12.0'
   s.swift_version = '5.0'
   s.static_framework = true
+
+  s.test_spec 'Tests' do |test_spec|
+    test_spec.source_files = 'Tests/**/*'
+  end
 end
 
