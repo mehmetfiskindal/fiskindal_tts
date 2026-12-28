@@ -6,6 +6,8 @@
 #include <flutter/method_channel.h>
 #include <flutter/plugin_registrar_windows.h>
 #include <flutter/standard_method_codec.h>
+#include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -52,12 +54,19 @@ namespace {
 		bool isLanguageAvailable(const std::string);
 		void getSpeechRateValidRange(flutter::EncodableMap&);
 		void addMplayer();
-		winrt::Windows::Foundation::IAsyncAction asyncSpeak(const std::string);
+		winrt::Windows::Foundation::IAsyncAction asyncSpeak(
+			const std::string text,
+			uint64_t generation,
+			std::shared_ptr<std::atomic<bool>> alive);
+		void completeSpeakResult(int value, uint64_t expectedGen, bool checkGen);
 		bool speaking();
 		bool paused();
 		SpeechSynthesizer synth;
 		winrt::Windows::Media::Playback::MediaPlayer mPlayer;
 		winrt::event_token mediaEndedToken_{};
+		std::mutex stateMutex_;
+		std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+		uint64_t speakGeneration_ = 0;
 		bool isPaused;
 		bool isSpeaking;
 		bool awaitSpeakCompletion;
@@ -79,47 +88,85 @@ namespace {
 		registrar->AddPlugin(std::move(plugin));
 	}
 
+	void FlutterTtsPlugin::completeSpeakResult(int value, uint64_t expectedGen, bool checkGen) {
+		FlutterResult localResult;
+		{
+			std::lock_guard<std::mutex> lock(stateMutex_);
+			if (checkGen && expectedGen != speakGeneration_) {
+				return;
+			}
+			isSpeaking = false;
+			if (speakResult) {
+				localResult = std::move(speakResult);
+			}
+		}
+		if (localResult) {
+			localResult->Success(value);
+		}
+	}
+
 	void FlutterTtsPlugin::addMplayer() {
 		mPlayer = winrt::Windows::Media::Playback::MediaPlayer::MediaPlayer();
+		auto alive = alive_;
 		mediaEndedToken_ =
-			mPlayer.MediaEnded([this](Windows::Media::Playback::MediaPlayer const& sender,
+			mPlayer.MediaEnded([this, alive](Windows::Media::Playback::MediaPlayer const& sender,
 				Windows::Foundation::IInspectable const& args)
 				{
+					if (!alive->load()) return;
+					FlutterResult localResult;
+					{
+						std::lock_guard<std::mutex> lock(stateMutex_);
+						isSpeaking = false;
+						if (awaitSpeakCompletion && speakResult) {
+							localResult = std::move(speakResult);
+						}
+					}
 					if (methodChannel) {
 						methodChannel->InvokeMethod("speak.onComplete", NULL);
 					}
-					if (awaitSpeakCompletion && speakResult) {
-						speakResult->Success(1);
-						speakResult.reset();
+					if (localResult) {
+						localResult->Success(1);
 					}
-					isSpeaking = false;
 				});
 	}
 
 	bool FlutterTtsPlugin::speaking() {
+		std::lock_guard<std::mutex> lock(stateMutex_);
 		return isSpeaking;
 	}
 
 	bool FlutterTtsPlugin::paused() {
+		std::lock_guard<std::mutex> lock(stateMutex_);
 		return isPaused;
 	}
 
-	winrt::Windows::Foundation::IAsyncAction FlutterTtsPlugin::asyncSpeak(const std::string text) {
+	winrt::Windows::Foundation::IAsyncAction FlutterTtsPlugin::asyncSpeak(
+		const std::string text,
+		uint64_t generation,
+		std::shared_ptr<std::atomic<bool>> alive) {
 		try {
 			SpeechSynthesisStream speechStream{
 				co_await synth.SynthesizeTextToStreamAsync(to_hstring(text))
 			};
+			if (!alive->load()) {
+				co_return;
+			}
+			{
+				std::lock_guard<std::mutex> lock(stateMutex_);
+				if (generation != speakGeneration_) {
+					co_return;
+				}
+			}
 			winrt::param::hstring cType = L"Audio";
 			winrt::Windows::Media::Core::MediaSource source =
 				winrt::Windows::Media::Core::MediaSource::CreateFromStream(speechStream, cType);
 			mPlayer.Source(source);
 			mPlayer.Play();
 		} catch (...) {
-			isSpeaking = false;
-			if (awaitSpeakCompletion && speakResult) {
-				speakResult->Success(0);
-				speakResult.reset();
+			if (!alive->load()) {
+				co_return;
 			}
+			completeSpeakResult(0, generation, true);
 			if (methodChannel) {
 				methodChannel->InvokeMethod(
 					"speak.onError",
@@ -129,25 +176,39 @@ namespace {
 	}
 
 	void FlutterTtsPlugin::speak(const std::string text, FlutterResult result) {
-		isSpeaking = true;
-		auto my_task{ asyncSpeak(text) };
+		uint64_t generation = 0;
+		FlutterResult priorResult;
+		bool shouldAwait = false;
+		{
+			std::lock_guard<std::mutex> lock(stateMutex_);
+			generation = ++speakGeneration_;
+			isSpeaking = true;
+			shouldAwait = awaitSpeakCompletion;
+			if (shouldAwait) {
+				if (speakResult) {
+					priorResult = std::move(speakResult);
+				}
+				speakResult = std::move(result);
+			}
+		}
+		if (priorResult) {
+			priorResult->Success(0);
+		}
 		if (methodChannel) {
 			methodChannel->InvokeMethod("speak.onStart", NULL);
 		}
-		if (awaitSpeakCompletion) {
-			if (speakResult) {
-				speakResult->Success(0);
-				speakResult.reset();
-			}
-			speakResult = std::move(result);
-		} else {
+		if (!shouldAwait && result) {
 			result->Success(1);
 		}
+		auto my_task{ asyncSpeak(text, generation, alive_) };
 	};
 
 	void FlutterTtsPlugin::pause() {
 		mPlayer.Pause();
-		isPaused = true;
+		{
+			std::lock_guard<std::mutex> lock(stateMutex_);
+			isPaused = true;
+		}
 		if (methodChannel) {
 			methodChannel->InvokeMethod("speak.onPause", NULL);
 		}
@@ -155,19 +216,31 @@ namespace {
 
 	void FlutterTtsPlugin::continuePlay() {
 		mPlayer.Play();
-		isPaused = false;
+		{
+			std::lock_guard<std::mutex> lock(stateMutex_);
+			isPaused = false;
+		}
 		if (methodChannel) {
 			methodChannel->InvokeMethod("speak.onContinue", NULL);
 		}
 	}
 
 	void FlutterTtsPlugin::stop() {
+		FlutterResult localResult;
+		{
+			std::lock_guard<std::mutex> lock(stateMutex_);
+			++speakGeneration_;
+			isSpeaking = false;
+			isPaused = false;
+			if (speakResult) {
+				localResult = std::move(speakResult);
+			}
+		}
 		if (methodChannel) {
 			methodChannel->InvokeMethod("speak.onCancel", NULL);
 		}
-		if (awaitSpeakCompletion && speakResult) {
-			speakResult->Success(0);
-			speakResult.reset();
+		if (localResult) {
+			localResult->Success(0);
 		}
 
 		if (mediaEndedToken_) {
@@ -176,8 +249,6 @@ namespace {
 		}
 		mPlayer.Close();
 		addMplayer();
-		isSpeaking = false;
-		isPaused = false;
 	}
 	void FlutterTtsPlugin::setVolume(const double newVolume) { synth.Options().AudioVolume(newVolume); }
 
@@ -289,14 +360,12 @@ namespace {
 	}
 
 	FlutterTtsPlugin::~FlutterTtsPlugin() {
+		alive_->store(false);
 		if (mediaEndedToken_) {
 			mPlayer.MediaEnded(mediaEndedToken_);
 			mediaEndedToken_ = {};
 		}
-		if (speakResult) {
-			speakResult->Success(0);
-			speakResult.reset();
-		}
+		completeSpeakResult(0, 0, false);
 		mPlayer.Close();
 	}
 
@@ -342,10 +411,14 @@ namespace {
 		void clearVoice();
 		void getLanguages(flutter::EncodableList&);
 		void setLanguage(const std::string, FlutterResult&);
+		struct WaitContext {
+			FlutterTtsPlugin* plugin;
+			uint64_t generation;
+		};
 		bool isLanguageAvailable(const std::string);
 		void getSpeechRateValidRange(flutter::EncodableMap&);
-		void completeSpeakResult(int value);
-		void unregisterWaitHandles(bool waitForCallbacks);
+		void completeSpeakResult(int value, uint64_t expectedGen, bool checkGen);
+		void unregisterWaitHandles();
 		static void CALLBACK setResult(PVOID lpParam, BOOLEAN TimerOrWaitFired);
 		static void CALLBACK onCompletion(PVOID lpParam, BOOLEAN TimerOrWaitFired);
 
@@ -356,6 +429,9 @@ namespace {
 		bool speaking();
 		bool paused();
 		std::mutex resultMutex_;
+		uint64_t speakGeneration_ = 0;
+		WaitContext completionContext_{ this, 0 };
+		WaitContext resultContext_{ this, 0 };
 		FlutterResult speakResult;
 		HANDLE completionWaitHandle;
 		HANDLE resultWaitHandle;
@@ -398,8 +474,12 @@ namespace {
 	}
 
 	FlutterTtsPlugin::~FlutterTtsPlugin() {
-		unregisterWaitHandles(true);
-		completeSpeakResult(0);
+		{
+			std::lock_guard<std::mutex> lock(resultMutex_);
+			++speakGeneration_;
+		}
+		unregisterWaitHandles();
+		completeSpeakResult(0, 0, false);
 		if (pVoice != NULL) {
 			pVoice->Release();
 			pVoice = NULL;
@@ -407,10 +487,13 @@ namespace {
 		::CoUninitialize();
 	}
 
-	void FlutterTtsPlugin::completeSpeakResult(int value) {
+	void FlutterTtsPlugin::completeSpeakResult(int value, uint64_t expectedGen, bool checkGen) {
 		FlutterResult localResult;
 		{
 			std::lock_guard<std::mutex> lock(resultMutex_);
+			if (checkGen && expectedGen != speakGeneration_) {
+				return;
+			}
 			if (speakResult) {
 				localResult = std::move(speakResult);
 			}
@@ -420,26 +503,33 @@ namespace {
 		}
 	}
 
-	void FlutterTtsPlugin::unregisterWaitHandles(bool waitForCallbacks) {
-		HANDLE waitMode = waitForCallbacks ? INVALID_HANDLE_VALUE : NULL;
+	void FlutterTtsPlugin::unregisterWaitHandles() {
 		if (completionWaitHandle != NULL) {
-			UnregisterWaitEx(completionWaitHandle, waitMode);
+			UnregisterWaitEx(completionWaitHandle, INVALID_HANDLE_VALUE);
 			completionWaitHandle = NULL;
 		}
 		if (resultWaitHandle != NULL) {
-			UnregisterWaitEx(resultWaitHandle, waitMode);
+			UnregisterWaitEx(resultWaitHandle, INVALID_HANDLE_VALUE);
 			resultWaitHandle = NULL;
 		}
 	}
 
 	void CALLBACK FlutterTtsPlugin::setResult(PVOID lpParam, BOOLEAN TimerOrWaitFired) {
-		auto* plugin = static_cast<FlutterTtsPlugin*>(lpParam);
-		if (plugin != nullptr) {
-			plugin->completeSpeakResult(1);
+		auto* ctx = static_cast<WaitContext*>(lpParam);
+		if (ctx != nullptr && ctx->plugin != nullptr) {
+			ctx->plugin->completeSpeakResult(1, ctx->generation, true);
 		}
 	}
 
 	void CALLBACK FlutterTtsPlugin::onCompletion(PVOID lpParam, BOOLEAN TimerOrWaitFired) {
+		auto* ctx = static_cast<WaitContext*>(lpParam);
+		if (ctx == nullptr || ctx->plugin == nullptr) return;
+		{
+			std::lock_guard<std::mutex> lock(ctx->plugin->resultMutex_);
+			if (ctx->generation != ctx->plugin->speakGeneration_) {
+				return;
+			}
+		}
 		if (methodChannel) {
 			methodChannel->InvokeMethod("speak.onComplete", NULL);
 		}
@@ -478,21 +568,28 @@ namespace {
 		int wchars_num = MultiByteToWideChar(CP_UTF8, 0, arg.c_str(), -1, NULL, 0);
 		wchar_t* wstr = new wchar_t[wchars_num];
 		MultiByteToWideChar(CP_UTF8, 0, arg.c_str(), -1, wstr, wchars_num);
+		unregisterWaitHandles();
+		uint64_t generation = 0;
+		{
+			std::lock_guard<std::mutex> lock(resultMutex_);
+			generation = ++speakGeneration_;
+		}
 		hr = pVoice->Speak(wstr, 1, NULL);
 		delete[] wstr;
 		HANDLE speakCompletionHandle = pVoice->SpeakCompleteEvent();
 		if (methodChannel) {
 			methodChannel->InvokeMethod("speak.onStart", NULL);
 		}
-		unregisterWaitHandles(false);
-		RegisterWaitForSingleObject(&completionWaitHandle, speakCompletionHandle, (WAITORTIMERCALLBACK)&FlutterTtsPlugin::onCompletion, NULL, INFINITE, WT_EXECUTEONLYONCE);
+		completionContext_ = WaitContext{ this, generation };
+		RegisterWaitForSingleObject(&completionWaitHandle, speakCompletionHandle, (WAITORTIMERCALLBACK)&FlutterTtsPlugin::onCompletion, &completionContext_, INFINITE, WT_EXECUTEONLYONCE);
 		if (awaitSpeakCompletion){
-			completeSpeakResult(0);
+			completeSpeakResult(0, 0, false);
 			{
 				std::lock_guard<std::mutex> lock(resultMutex_);
 				speakResult = std::move(result);
 			}
-			RegisterWaitForSingleObject(&resultWaitHandle, speakCompletionHandle, (WAITORTIMERCALLBACK)&FlutterTtsPlugin::setResult, this, INFINITE, WT_EXECUTEONLYONCE);
+			resultContext_ = WaitContext{ this, generation };
+			RegisterWaitForSingleObject(&resultWaitHandle, speakCompletionHandle, (WAITORTIMERCALLBACK)&FlutterTtsPlugin::setResult, &resultContext_, INFINITE, WT_EXECUTEONLYONCE);
 		}
 		else result->Success(1);
 	}
@@ -517,11 +614,15 @@ namespace {
 	}
 	void FlutterTtsPlugin::stop()
 	{
-		unregisterWaitHandles(false);
+		{
+			std::lock_guard<std::mutex> lock(resultMutex_);
+			++speakGeneration_;
+		}
+		unregisterWaitHandles();
 		pVoice->Speak(L"", 2, NULL);
 		pVoice->Resume();
 		isPaused = false;
-		completeSpeakResult(0);
+		completeSpeakResult(0, 0, false);
 		if (methodChannel) {
 			methodChannel->InvokeMethod("speak.onCancel", NULL);
 		}

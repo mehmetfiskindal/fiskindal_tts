@@ -28,6 +28,7 @@ import java.io.File
 import java.util.Locale
 import java.util.MissingResourceException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 
 /** FlutterTtsPlugin  */
@@ -36,15 +37,19 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
     private var methodChannel: MethodChannel? = null
     private var speakResult: Result? = null
     private var synthResult: Result? = null
+    @Volatile
     private var awaitSpeakCompletion = false
+    @Volatile
     private var speaking = false
+    @Volatile
     private var awaitSynthCompletion = false
+    @Volatile
     private var synth = false
     private var context: Context? = null
     private var tts: TextToSpeech? = null
     private val tag = "TTS"
     private val pendingMethodCalls = ArrayList<Runnable>()
-    private val utterances = HashMap<String, String>()
+    private val utterances = ConcurrentHashMap<String, String>()
     private var bundle: Bundle? = null
     private var silencems = 0
     private var lastProgress = 0
@@ -143,13 +148,26 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
                     tag,
                     "Utterance ID has been stopped: $utteranceId. Interrupted: $interrupted"
                 )
-                if (awaitSpeakCompletion) {
-                    completeSpeakResult(0)
-                }
-                if (isPaused) {
-                    invokeMethod("speak.onPause", true)
+                utterances.remove(utteranceId)
+                if (utteranceId.startsWith(SYNTHESIZE_TO_FILE_PREFIX)) {
+                    closeParcelFileDescriptor(true)
+                    if (awaitSynthCompletion) {
+                        completeSynthResult(0)
+                    } else {
+                        synth = false
+                    }
+                    invokeMethod("synth.onError", "Synthesize to file stopped")
                 } else {
-                    invokeMethod("speak.onCancel", true)
+                    if (awaitSpeakCompletion) {
+                        completeSpeakResult(0)
+                    } else {
+                        speaking = false
+                    }
+                    if (isPaused) {
+                        invokeMethod("speak.onPause", true)
+                    } else {
+                        invokeMethod("speak.onCancel", true)
+                    }
                 }
                 releaseAudioFocus()
             }
@@ -180,15 +198,20 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
 
             @Deprecated("")
             override fun onError(utteranceId: String) {
+                utterances.remove(utteranceId)
                 if (utteranceId.startsWith(SYNTHESIZE_TO_FILE_PREFIX)) {
                     closeParcelFileDescriptor(true)
                     if (awaitSynthCompletion) {
                         completeSynthResult(0)
+                    } else {
+                        synth = false
                     }
                     invokeMethod("synth.onError", "Error from TextToSpeech (synth)")
                 } else {
                     if (awaitSpeakCompletion) {
                         completeSpeakResult(0)
+                    } else {
+                        speaking = false
                     }
                     invokeMethod("speak.onError", "Error from TextToSpeech (speak)")
                 }
@@ -196,15 +219,20 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
             }
 
             override fun onError(utteranceId: String, errorCode: Int) {
+                utterances.remove(utteranceId)
                 if (utteranceId.startsWith(SYNTHESIZE_TO_FILE_PREFIX)) {
                     closeParcelFileDescriptor(true)
                     if (awaitSynthCompletion) {
                         completeSynthResult(0)
+                    } else {
+                        synth = false
                     }
                     invokeMethod("synth.onError", "Error from TextToSpeech (synth) - $errorCode")
                 } else {
                     if (awaitSpeakCompletion) {
                         completeSpeakResult(0)
+                    } else {
+                        speaking = false
                     }
                     invokeMethod("speak.onError", "Error from TextToSpeech (speak) - $errorCode")
                 }
@@ -250,6 +278,21 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
 
     private val onInitListenerWithCallback: TextToSpeech.OnInitListener =
         TextToSpeech.OnInitListener { status ->
+            val engine = tts
+            if (status == TextToSpeech.SUCCESS && engine != null) {
+                engine.setOnUtteranceProgressListener(utteranceProgressListener)
+                try {
+                    val locale: Locale? = engine.defaultVoice?.locale
+                    if (locale != null && isLanguageAvailable(locale)) {
+                        engine.language = locale
+                    }
+                } catch (e: NullPointerException) {
+                    Log.e(tag, "getDefaultLocale: " + e.message)
+                } catch (e: IllegalArgumentException) {
+                    Log.e(tag, "getDefaultLocale: " + e.message)
+                }
+            }
+
             // Handle pending method calls (sent while TTS was initializing)
             synchronized(this@FlutterTtsPlugin) {
                 ttsStatus = status
@@ -260,18 +303,6 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
             }
 
             if (status == TextToSpeech.SUCCESS) {
-                tts!!.setOnUtteranceProgressListener(utteranceProgressListener)
-                try {
-                    val locale: Locale = tts!!.defaultVoice.locale
-                    if (isLanguageAvailable(locale)) {
-                        tts!!.language = locale
-                    }
-                } catch (e: NullPointerException) {
-                    Log.e(tag, "getDefaultLocale: " + e.message)
-                } catch (e: IllegalArgumentException) {
-                    Log.e(tag, "getDefaultLocale: " + e.message)
-                }
-
                 engineResult?.success(1)
             } else {
                 engineResult?.error("TtsError","Failed to initialize TextToSpeech with status: $status", null)
@@ -281,6 +312,23 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
 
     private val onInitListenerWithoutCallback: TextToSpeech.OnInitListener =
         TextToSpeech.OnInitListener { status ->
+            val engine = tts
+            if (status == TextToSpeech.SUCCESS && engine != null) {
+                engine.setOnUtteranceProgressListener(utteranceProgressListener)
+                try {
+                    val locale: Locale? = engine.defaultVoice?.locale
+                    if (locale != null && isLanguageAvailable(locale)) {
+                        engine.language = locale
+                    }
+                } catch (e: NullPointerException) {
+                    Log.e(tag, "getDefaultLocale: " + e.message)
+                } catch (e: IllegalArgumentException) {
+                    Log.e(tag, "getDefaultLocale: " + e.message)
+                }
+            } else if (status != TextToSpeech.SUCCESS) {
+                Log.e(tag, "Failed to initialize TextToSpeech with status: $status")
+            }
+
             // Handle pending method calls (sent while TTS was initializing)
             synchronized(this@FlutterTtsPlugin) {
                 ttsStatus = status
@@ -288,22 +336,6 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
                     call.run()
                 }
                 pendingMethodCalls.clear()
-            }
-
-            if (status == TextToSpeech.SUCCESS) {
-                tts!!.setOnUtteranceProgressListener(utteranceProgressListener)
-                try {
-                    val locale: Locale = tts!!.defaultVoice.locale
-                    if (isLanguageAvailable(locale)) {
-                        tts!!.language = locale
-                    }
-                } catch (e: NullPointerException) {
-                    Log.e(tag, "getDefaultLocale: " + e.message)
-                } catch (e: IllegalArgumentException) {
-                    Log.e(tag, "getDefaultLocale: " + e.message)
-                }
-            } else {
-                Log.e(tag, "Failed to initialize TextToSpeech with status: $status")
             }
         }
 
@@ -336,32 +368,45 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
             }
 
             "synthesizeToFile" -> {
-                val text: String? = call.argument("text")
-                val fileName: String? = call.argument("fileName")
-                val isFullPath: Boolean? = call.argument("isFullPath")
+                val args = call.arguments as? Map<*, *>
+                val text = args?.get("text") as? String
+                val fileName = args?.get("fileName") as? String
+                val isFullPath = args?.get("isFullPath") as? Boolean
                 if (text == null || fileName == null || isFullPath == null) {
                     result.error(
                         "INVALID_ARGUMENTS",
-                        "synthesizeToFile requires non-null text, fileName, and isFullPath",
+                        "synthesizeToFile requires non-null String text, String fileName, and Boolean isFullPath",
                         null
                     )
                     return
                 }
-                if (synth) {
-                    result.success(0)
-                    return
+                val shouldAwait = awaitSynthCompletion
+                synchronized(this@FlutterTtsPlugin) {
+                    if (synth) {
+                        result.success(0)
+                        return
+                    }
+                    synth = true
+                    if (shouldAwait) {
+                        synthResult = result
+                    }
                 }
                 val started = synthesizeToFile(text, fileName, isFullPath)
                 if (!started) {
-                    result.success(0)
+                    val pending: Result?
+                    synchronized(this@FlutterTtsPlugin) {
+                        synth = false
+                        pending = synthResult
+                        synthResult = null
+                    }
+                    if (shouldAwait) {
+                        pending?.success(0)
+                    } else {
+                        result.success(0)
+                    }
                     return
                 }
-                if (awaitSynthCompletion) {
-                    synchronized(this@FlutterTtsPlugin) {
-                        synth = true
-                        synthResult = result
-                    }
-                } else {
+                if (!shouldAwait) {
                     result.success(1)
                 }
             }
@@ -374,17 +419,21 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
                     pauseText = currentPauseText.substring(safeStart)
                 }
                 stop()
+                closeParcelFileDescriptor(true)
                 result.success(1)
                 completeSpeakResult(0)
+                completeSynthResult(0)
             }
 
             "stop" -> {
                 isPaused = false
                 pauseText = null
                 stop()
+                closeParcelFileDescriptor(true)
                 lastProgress = 0
                 result.success(1)
                 completeSpeakResult(0)
+                completeSynthResult(0)
             }
 
             "setEngine" -> {
@@ -422,10 +471,22 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
             "getDefaultEngine" -> getDefaultEngine(result)
             "getDefaultVoice" -> getDefaultVoice(result)
             "setVoice" -> {
-                val voice: HashMap<String?, String>? = call.arguments()
-                if (voice == null) {
+                val rawMap = call.arguments as? Map<*, *>
+                if (rawMap == null) {
                     result.error("INVALID_ARGUMENTS", "setVoice requires a voice map", null)
                     return
+                }
+                val voice = HashMap<String?, String>()
+                for ((k, v) in rawMap) {
+                    if (k != null && k !is String) {
+                        result.error("INVALID_ARGUMENTS", "setVoice map keys must be strings", null)
+                        return
+                    }
+                    if (v !is String) {
+                        result.error("INVALID_ARGUMENTS", "setVoice map values must be strings", null)
+                        return
+                    }
+                    voice[k as? String] = v
                 }
                 setVoice(voice, result)
             }
@@ -451,15 +512,16 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
             }
 
             "areLanguagesInstalled" -> {
-                val languages: List<String?>? = call.arguments()
-                if (languages == null) {
+                val rawList = call.arguments as? List<*>
+                if (rawList == null || rawList.any { it != null && it !is String }) {
                     result.error(
                         "INVALID_ARGUMENTS",
-                        "areLanguagesInstalled requires a list of languages",
+                        "areLanguagesInstalled requires a list of language strings",
                         null
                     )
                     return
                 }
+                val languages = rawList.map { it as? String }
                 result.success(areLanguagesInstalled(languages))
             }
 
@@ -479,11 +541,15 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
     }
 
     private fun handleSpeak(call: MethodCall, result: Result, retried: Boolean) {
-        var text: String = call.argument("text") ?: run {
-            result.error("INVALID_ARGUMENTS", "speak requires a non-null text", null)
+        val args = call.arguments as? Map<*, *>
+        val textArg = args?.get("text") as? String
+        val focusObj = args?.get("focus")
+        if (textArg == null || (focusObj != null && focusObj !is Boolean)) {
+            result.error("INVALID_ARGUMENTS", "speak requires String text and optional Boolean focus", null)
             return
         }
-        val focus: Boolean = call.argument("focus") ?: false
+        var text: String = textArg
+        val focus: Boolean = (focusObj as? Boolean) ?: false
         if (pauseText == null) {
             pauseText = text
             currentText = text
@@ -498,15 +564,25 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
                 lastProgress = 0
             }
         }
-        if (speaking) {
-            // If TTS is set to queue mode, allow the utterance to be queued up rather than discarded
-            if (queueMode == TextToSpeech.QUEUE_FLUSH) {
+        val shouldAwait = awaitSpeakCompletion && queueMode == TextToSpeech.QUEUE_FLUSH
+        synchronized(this@FlutterTtsPlugin) {
+            if (speaking && queueMode == TextToSpeech.QUEUE_FLUSH) {
                 result.success(0)
                 return
+            }
+            if (shouldAwait) {
+                speaking = true
+                speakResult = result
             }
         }
         val b = speak(text, focus)
         if (!b) {
+            if (shouldAwait) {
+                synchronized(this@FlutterTtsPlugin) {
+                    speaking = false
+                    speakResult = null
+                }
+            }
             if (!retried) {
                 synchronized(this@FlutterTtsPlugin) {
                     val suspendedCall = Runnable { handleSpeak(call, result, retried = true) }
@@ -517,13 +593,7 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
             }
             return
         }
-        // Only use await speak completion if queueMode is set to QUEUE_FLUSH
-        if (awaitSpeakCompletion && queueMode == TextToSpeech.QUEUE_FLUSH) {
-            synchronized(this@FlutterTtsPlugin) {
-                speaking = true
-                speakResult = result
-            }
-        } else {
+        if (!shouldAwait) {
             result.success(1)
         }
     }
@@ -819,6 +889,7 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
             SYNTHESIZE_TO_FILE_PREFIX + uuid
         )
 
+        var insertedUri: Uri? = null
         val result: Int =
             if (isFullPath) {
                 val file = File(fileName)
@@ -833,12 +904,21 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
                 }
                 val uri = resolver?.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, contentValues)
                     ?: return false
+                insertedUri = uri
                 val pfd = try {
                     resolver.openFileDescriptor(uri, "rw")
                 } catch (e: Exception) {
                     Log.e(tag, "openFileDescriptor failed: ${e.message}")
                     null
-                } ?: return false
+                }
+                if (pfd == null) {
+                    try {
+                        resolver.delete(uri, null, null)
+                    } catch (e: Exception) {
+                        Log.e(tag, "delete orphaned MediaStore uri failed: ${e.message}")
+                    }
+                    return false
+                }
                 this.parcelFileDescriptor = pfd
                 fullPath = uri.path + File.separatorChar + fileName
                 engine.synthesizeToFile(text, synthBundle, pfd, SYNTHESIZE_TO_FILE_PREFIX + uuid)
@@ -854,6 +934,13 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
             return true
         } else {
             closeParcelFileDescriptor(true)
+            if (insertedUri != null) {
+                try {
+                    this.context?.contentResolver?.delete(insertedUri, null, null)
+                } catch (e: Exception) {
+                    Log.e(tag, "delete failed MediaStore uri failed: ${e.message}")
+                }
+            }
             Log.d(tag, "Failed creating file : $fullPath")
             return false
         }
@@ -879,15 +966,17 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
     }
 
     private fun requestAudioFocus() {
-        audioManager = context?.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val manager = context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        audioManager = manager
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setOnAudioFocusChangeListener { /* opcional para monitorar mudanças de foco */ }
                 .build()
-            audioManager?.requestAudioFocus(audioFocusRequest!!)
+            audioFocusRequest = request
+            manager.requestAudioFocus(request)
         } else {
-            audioManager?.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            manager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         }
     }
 

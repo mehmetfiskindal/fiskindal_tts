@@ -42,7 +42,8 @@ class FlutterTtsPlugin {
     channel.setMethodCallHandler(instance.handleMethodCall);
   }
 
-  late final SpeechSynthesisUtterance utterance;
+  late SpeechSynthesisUtterance utterance;
+  int _speechGeneration = 0;
   List<SpeechSynthesisVoice> voices = [];
   List<String> languages = [];
   Timer? t;
@@ -51,7 +52,8 @@ class FlutterTtsPlugin {
   FlutterTtsPlugin() {
     try {
       utterance = SpeechSynthesisUtterance();
-      _listeners();
+      _attachVoiceChangeListener();
+      _attachUtteranceListeners(utterance, _speechGeneration);
       supported = true;
     } catch (e) {
       debugPrint(
@@ -59,63 +61,84 @@ class FlutterTtsPlugin {
     }
   }
 
-  void _listeners() {
+  void _attachVoiceChangeListener() {
     synth.onVoicesChanged = (JSAny e) {
       _setVoices();
       _setLanguages();
     }.toJS;
+  }
 
-    utterance.onStart = (JSAny e) {
+  SpeechSynthesisUtterance _createNextUtterance(String text) {
+    final SpeechSynthesisUtterance next = SpeechSynthesisUtterance()
+      ..lang = utterance.lang
+      ..rate = utterance.rate
+      ..volume = utterance.volume
+      ..pitch = utterance.pitch
+      ..voice = utterance.voice
+      ..text = text;
+    _speechGeneration++;
+    _attachUtteranceListeners(next, _speechGeneration);
+    utterance = next;
+    return next;
+  }
+
+  void _attachUtteranceListeners(
+      SpeechSynthesisUtterance target, int generation) {
+    target.onStart = (JSAny e) {
+      if (generation != _speechGeneration) return;
       ttsState = TtsState.playing;
       channel.invokeMethod("speak.onStart", null);
-      var bLocal = (utterance.voice?.isLocalService ?? false);
+      var bLocal = (target.voice?.isLocalService ?? false);
+      t?.cancel();
       if (!bLocal) {
-        t = Timer.periodic(Duration(seconds: 14), (t) {
-          if (ttsState == TtsState.playing) {
+        t = Timer.periodic(Duration(seconds: 14), (timer) {
+          if (generation == _speechGeneration && ttsState == TtsState.playing) {
             synth.pause();
             synth.resume();
           } else {
-            t.cancel();
+            timer.cancel();
           }
         });
       }
     }.toJS;
-    // js.JsFunction.withThis((e) {
-    //   ttsState = TtsState.playing;
-    //   channel.invokeMethod("speak.onStart", null);
-    // });
-    utterance.onEnd = (JSAny e) {
+
+    target.onEnd = (JSAny e) {
+      if (generation != _speechGeneration) return;
       ttsState = TtsState.stopped;
       _completeSpeechCompleter(1);
       t?.cancel();
       channel.invokeMethod("speak.onComplete", null);
     }.toJS;
 
-    utterance.onPause = (JSAny e) {
+    target.onPause = (JSAny e) {
+      if (generation != _speechGeneration) return;
       ttsState = TtsState.paused;
       channel.invokeMethod("speak.onPause", null);
     }.toJS;
 
-    utterance.onResume = (JSAny e) {
+    target.onResume = (JSAny e) {
+      if (generation != _speechGeneration) return;
       ttsState = TtsState.continued;
       channel.invokeMethod("speak.onContinue", null);
     }.toJS;
 
-    utterance.onError = (JSObject event) {
+    target.onError = (JSObject event) {
+      if (generation != _speechGeneration) return;
       ttsState = TtsState.stopped;
       _completeSpeechCompleter(0);
       t?.cancel();
       channel.invokeMethod("speak.onError", event["error"]?.dartify());
     }.toJS;
 
-    utterance.onBoundary = (JSObject event) {
+    target.onBoundary = (JSObject event) {
+      if (generation != _speechGeneration) return;
       final charIndexJs = event['charIndex'];
       final nameJs = event['name'];
       if (charIndexJs == null || nameJs == null) return;
       final int charIndex = (charIndexJs as JSNumber).toDartInt;
       final String name = (nameJs as JSString).toDart;
       if (name == 'sentence') return;
-      final String text = utterance.text;
+      final String text = target.text;
       int endIndex = charIndex;
       while (endIndex < text.length &&
           !RegExp(r'[\s,.!?]').hasMatch(text[endIndex])) {
@@ -160,8 +183,8 @@ class FlutterTtsPlugin {
         if (awaitSpeakCompletion) {
           _speechCompleter = Completer<int>();
         }
-        utterance.text = text;
-        synth.speak(utterance);
+        final SpeechSynthesisUtterance nextUtterance = _createNextUtterance(text);
+        synth.speak(nextUtterance);
         if (awaitSpeakCompletion) {
           return _speechCompleter!.future;
         }
@@ -221,6 +244,7 @@ class FlutterTtsPlugin {
   }
 
   void _stop() {
+    _speechGeneration++;
     if (ttsState != TtsState.stopped) {
       synth.cancel();
       ttsState = TtsState.stopped;
