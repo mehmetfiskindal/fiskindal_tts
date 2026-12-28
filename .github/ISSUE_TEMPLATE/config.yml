@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Package on pub.dev
+    url: https://pub.dev/packages/fiskindal_tts
+    about: View published releases, API documentation, and package metadata.

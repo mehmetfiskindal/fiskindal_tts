@@ -1,0 +1,39 @@
+name: Feature request
+description: Suggest a new feature or API improvement for fiskindal_tts
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case
+      description: Describe the problem you are trying to solve or the use case.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed API / solution
+      description: Describe the desired API signature or behavior.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: Target platforms
+      description: Select all platforms that should be supported.
+      options:
+        - label: Android
+        - label: iOS
+        - label: macOS
+        - label: Windows
+        - label: Linux
+        - label: Web
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Links, references, platform docs, or alternatives considered.
