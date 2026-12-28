@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/services.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 
 typedef ErrorHandler = void Function(dynamic message);
 typedef ProgressHandler = void Function(
@@ -328,6 +328,11 @@ class SpeechRateValidRange {
 // Provides Platform specific TTS services (Android: TextToSpeech, IOS: AVSpeechSynthesizer)
 class FlutterTts {
   static const MethodChannel _channel = MethodChannel('com.fiskindal.fiskindal_tts');
+  static final List<WeakReference<FlutterTts>> _instances =
+      <WeakReference<FlutterTts>>[];
+  static bool _isChannelHandlerRegistered = false;
+
+  bool _disposed = false;
 
   VoidCallback? startHandler;
   VoidCallback? completionHandler;
@@ -338,7 +343,64 @@ class FlutterTts {
   ErrorHandler? errorHandler;
 
   FlutterTts() {
-    _channel.setMethodCallHandler(platformCallHandler);
+    _instances.removeWhere((WeakReference<FlutterTts> ref) => ref.target == null);
+    _instances.add(WeakReference<FlutterTts>(this));
+    if (!_isChannelHandlerRegistered) {
+      _channel.setMethodCallHandler(_handlePlatformCall);
+      _isChannelHandlerRegistered = true;
+    }
+  }
+
+  static Future<void> _handlePlatformCall(MethodCall call) async {
+    final List<FlutterTts> active = <FlutterTts>[];
+    _instances.removeWhere((WeakReference<FlutterTts> ref) {
+      final FlutterTts? target = ref.target;
+      if (target == null || target._disposed) {
+        return true;
+      }
+      active.add(target);
+      return false;
+    });
+
+    if (active.isEmpty) {
+      if (_isChannelHandlerRegistered) {
+        _channel.setMethodCallHandler(null);
+        _isChannelHandlerRegistered = false;
+      }
+      return;
+    }
+
+    for (final FlutterTts instance in active) {
+      if (!instance._disposed) {
+        await instance.platformCallHandler(call);
+      }
+    }
+  }
+
+  /// Releases platform callback handlers for this [FlutterTts] instance.
+  ///
+  /// Safe to call multiple times. When the last active instance is disposed,
+  /// the underlying [MethodChannel] handler is unregistered.
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    startHandler = null;
+    completionHandler = null;
+    pauseHandler = null;
+    continueHandler = null;
+    cancelHandler = null;
+    progressHandler = null;
+    errorHandler = null;
+
+    _instances.removeWhere((WeakReference<FlutterTts> ref) {
+      final FlutterTts? target = ref.target;
+      return target == null || identical(target, this);
+    });
+
+    if (_instances.isEmpty && _isChannelHandlerRegistered) {
+      _channel.setMethodCallHandler(null);
+      _isChannelHandlerRegistered = false;
+    }
   }
 
   /// [Future] which sets speak's future to return on completion of the utterance
@@ -456,7 +518,7 @@ class FlutterTts {
         iosAudioModeKey: modeToString[mode],
       });
     } on PlatformException catch (e) {
-      print(
+      debugPrint(
           'setIosAudioCategory error, category: $category, mode: $mode, error: ${e.message}');
     }
   }
@@ -641,14 +703,24 @@ class FlutterTts {
         }
         break;
       case 'speak.onProgress':
-        if (progressHandler != null) {
-          final args = call.arguments as Map<dynamic, dynamic>;
-          progressHandler!(
-            args['text'].toString(),
-            int.parse(args['start'].toString()),
-            int.parse(args['end'].toString()),
-            args['word'].toString(),
-          );
+        if (progressHandler != null && call.arguments is Map<dynamic, dynamic>) {
+          final Map<dynamic, dynamic> args =
+              call.arguments as Map<dynamic, dynamic>;
+          final Object? textVal = args['text'];
+          final Object? wordVal = args['word'];
+          final int? start = int.tryParse(args['start']?.toString() ?? '');
+          final int? end = int.tryParse(args['end']?.toString() ?? '');
+          if (textVal != null &&
+              wordVal != null &&
+              start != null &&
+              end != null) {
+            progressHandler!(
+              textVal.toString(),
+              start,
+              end,
+              wordVal.toString(),
+            );
+          }
         }
         break;
       case "synth.onError":
@@ -657,7 +729,7 @@ class FlutterTts {
         }
         break;
       default:
-        print('Unknown method ${call.method}');
+        debugPrint('Unknown method ${call.method}');
     }
   }
 
