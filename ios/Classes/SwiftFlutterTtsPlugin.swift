@@ -94,6 +94,12 @@ public class SwiftFlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizer
         return
       }
       self.speak(text: text, result: result)
+    case "speakSsml":
+      guard let ssml = call.arguments as? String else {
+        result(invalidArgumentsError(call.method))
+        return
+      }
+      self.speakSsml(ssml: ssml, result: result)
     case "awaitSpeakCompletion":
       guard let awaitCompletion = call.arguments as? Bool else {
         result(invalidArgumentsError(call.method))
@@ -204,7 +210,37 @@ public class SwiftFlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizer
     }
   }
 
+  private func stripSsmlTags(_ ssml: String) -> String {
+    var text = ssml.replacingOccurrences(of: "<\\?[^>]*\\?>", with: " ", options: .regularExpression)
+    text = text.replacingOccurrences(of: "<!--[\\s\\S]*?-->", with: " ", options: .regularExpression)
+    text = text.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+    text = text
+      .replacingOccurrences(of: "&amp;", with: "&")
+      .replacingOccurrences(of: "&lt;", with: "<")
+      .replacingOccurrences(of: "&gt;", with: ">")
+      .replacingOccurrences(of: "&quot;", with: "\"")
+      .replacingOccurrences(of: "&apos;", with: "'")
+    return text
+      .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   private func speak(text: String, result: @escaping FlutterResult) {
+    let utterance = AVSpeechUtterance(string: text)
+    self.speakUtterance(utterance, result: result)
+  }
+
+  private func speakSsml(ssml: String, result: @escaping FlutterResult) {
+    let utterance: AVSpeechUtterance
+    if #available(iOS 16.0, *), let ssmlUtterance = AVSpeechUtterance(ssmlRepresentation: ssml) {
+      utterance = ssmlUtterance
+    } else {
+      utterance = AVSpeechUtterance(string: stripSsmlTags(ssml))
+    }
+    self.speakUtterance(utterance, result: result)
+  }
+
+  private func speakUtterance(_ utterance: AVSpeechUtterance, result: @escaping FlutterResult) {
     if (self.synthesizer.isPaused) {
       if (self.synthesizer.continueSpeaking()) {
         if self.awaitSpeakCompletion {
@@ -217,7 +253,6 @@ public class SwiftFlutterTtsPlugin: NSObject, FlutterPlugin, AVSpeechSynthesizer
         result(0)
       }
     } else {
-      let utterance = AVSpeechUtterance(string: text)
       if let selectedVoice = self.voice {
         utterance.voice = selectedVoice
       } else {

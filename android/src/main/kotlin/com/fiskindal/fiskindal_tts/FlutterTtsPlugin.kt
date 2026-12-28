@@ -352,6 +352,8 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
         when (call.method) {
             "speak" -> handleSpeak(call, result, retried = false)
 
+            "speakSsml" -> handleSpeakSsml(call, result)
+
             "awaitSpeakCompletion" -> {
                 awaitSpeakCompletion = java.lang.Boolean.parseBoolean(call.arguments.toString())
                 result.success(1)
@@ -538,6 +540,50 @@ class FlutterTtsPlugin : MethodCallHandler, FlutterPlugin {
 
             else -> result.notImplemented()
         }
+    }
+
+    private fun stripSsmlTags(ssml: String): String {
+        return ssml
+            .replace(Regex("<\\?[^>]*\\?>"), " ")
+            .replace(Regex("<!--[\\s\\S]*?-->"), " ")
+            .replace(Regex("<[^>]+>"), " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun handleSpeakSsml(call: MethodCall, result: Result) {
+        val (rawText, focus) = when (val args = call.arguments) {
+            is String -> Pair(args, false)
+            is Map<*, *> -> {
+                val textArg = args["text"] as? String
+                val focusObj = args["focus"]
+                if (textArg == null || (focusObj != null && focusObj !is Boolean)) {
+                    result.error(
+                        "INVALID_ARGUMENTS",
+                        "speakSsml requires String or Map with String text and optional Boolean focus",
+                        null
+                    )
+                    return
+                }
+                Pair(textArg, (focusObj as? Boolean) ?: false)
+            }
+            else -> {
+                result.error(
+                    "INVALID_ARGUMENTS",
+                    "speakSsml requires String or Map with String text and optional Boolean focus",
+                    null
+                )
+                return
+            }
+        }
+        val plainText = stripSsmlTags(rawText)
+        val delegatedCall = MethodCall("speak", mapOf("text" to plainText, "focus" to focus))
+        handleSpeak(delegatedCall, result, retried = false)
     }
 
     private fun handleSpeak(call: MethodCall, result: Result, retried: Boolean) {

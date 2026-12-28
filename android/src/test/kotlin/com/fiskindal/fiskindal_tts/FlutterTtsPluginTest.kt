@@ -51,6 +51,9 @@ class FlutterTtsPluginTest {
             MethodCall("speak", "raw_string_instead_of_map"),
             MethodCall("speak", mapOf("text" to 123, "focus" to false)),
             MethodCall("speak", mapOf("text" to "hi", "focus" to "yes")),
+            MethodCall("speakSsml", 123),
+            MethodCall("speakSsml", mapOf("text" to 123, "focus" to false)),
+            MethodCall("speakSsml", mapOf("text" to "<speak>hi</speak>", "focus" to "yes")),
             MethodCall("synthesizeToFile", "not_a_map"),
             MethodCall("synthesizeToFile", mapOf("text" to "hi")),
             MethodCall("synthesizeToFile", mapOf("fileName" to "a.wav")),
@@ -167,6 +170,17 @@ class FlutterTtsPluginTest {
         val pauseField = plugin.javaClass.getDeclaredField("pauseText")
         pauseField.isAccessible = true
         assertEquals("", pauseField.get(plugin))
+    }
+
+    @Test
+    fun speakSsmlStripsTagsAndDelegatesToSpeak() {
+        val result = mock(MethodChannel.Result::class.java)
+        plugin.onMethodCall(
+            MethodCall("speakSsml", mapOf("text" to "<speak>Hello <break time=\"200ms\"/> &amp; world</speak>", "focus" to false)),
+            result
+        )
+        val currentTextField = plugin.javaClass.getDeclaredField("currentText").apply { isAccessible = true }
+        assertEquals("Hello & world", currentTextField.get(plugin))
     }
 
     @Test

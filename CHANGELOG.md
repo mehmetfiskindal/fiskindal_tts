@@ -1,5 +1,21 @@
 # ChangeLog
 
+## 5.0.0
+
+### Breaking Changes
+
+- **Modern Strongly-Typed Dart API:** Replaced `Future<dynamic>` return types with concrete types (`Future<bool>`, `Future<List<TtsVoice>>`, `Future<TtsVoice?>`, `Future<List<String>>`, `Future<String?>`, `Future<Map<String, bool>>`, `Future<void>`).
+- **Voice Model:** `getVoices` / `getDefaultVoice` now return `TtsVoice` models and `setVoice(TtsVoice)` accepts a `TtsVoice` instance.
+- **Platform Interface Architecture:** Migrated to `plugin_platform_interface` (`FiskindalTtsPlatform`, `MethodChannelFiskindalTts`, `FiskindalTtsWeb`).
+- **Stream-First Events:** Added broadcast streams (`onStateChanged`, `onSynthStateChanged`, `onProgress`, `onError`, `onQueueLengthChanged`). Legacy `set*Handler` methods are kept as `@Deprecated` for v5.x migration.
+
+### Features
+
+- **Cross-Platform Speech Queue:** Added `enqueue`, `enqueueAll`, `clearQueue`, `queueLength`, `isQueueProcessing`, and `onQueueLengthChanged` across all platforms.
+- **SSML Support:** Added `speakSsml` with native SSML on iOS 16+, macOS 13+, Windows (UWP & Win32), and Linux (`libspeechd`), plus automatic tag-stripping plain-text fallback on Android, Web, and older Apple OS versions.
+- **Windows:** Added `synthesizeToFile`, `awaitSynthCompletion`, and word-level `onProgress` support for both UWP and Win32 backends.
+- **Linux:** Added Linux desktop plugin implementation backed by `speech-dispatcher` (`libspeechd`).
+
 ## 4.2.6
 
 ### Features

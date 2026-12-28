@@ -1,6 +1,6 @@
 name: fiskindal_tts
-description: A flutter plugin for Text to Speech. This plugin is supported on iOS, macOS, Android, Web, & Windows.
-version: 4.2.6
+description: A flutter plugin for Text to Speech. This plugin is supported on iOS, macOS, Android, Linux, Web, & Windows.
+version: 5.0.0
 homepage: https://fiskindal.com
 
 dependencies:
@@ -8,6 +8,7 @@ dependencies:
     sdk: flutter
   flutter_web_plugins:
     sdk: flutter
+  plugin_platform_interface: ^2.1.8
 
 flutter:
   plugin:
@@ -19,13 +20,15 @@ flutter:
         pluginClass: FlutterTtsPlugin
       macos:
         pluginClass: FlutterTtsPlugin
+      linux:
+        pluginClass: FlutterTtsPlugin
       windows:
         pluginClass: FlutterTtsPlugin
         supportedVariants:
           - uwp
           - win32
       web:
-        pluginClass: FlutterTtsPlugin
+        pluginClass: FiskindalTtsWeb
         fileName: fiskindal_tts_web.dart
 
 environment:

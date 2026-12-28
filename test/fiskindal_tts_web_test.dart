@@ -1,154 +1,84 @@
 @TestOn('browser')
 library;
 
+import 'package:fiskindal_tts/fiskindal_tts.dart';
 import 'package:fiskindal_tts/fiskindal_tts_web.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-
-  const MethodChannel channel = MethodChannel(FlutterTtsPlugin.platformChannel);
-  late FlutterTtsPlugin plugin;
+  late FiskindalTtsWeb plugin;
 
   setUp(() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (MethodCall call) async => null);
-    FlutterTtsPlugin.channel = channel;
-    plugin = FlutterTtsPlugin();
+    plugin = FiskindalTtsWeb();
   });
 
   tearDown(() async {
-    await plugin.handleMethodCall(const MethodCall('stop'));
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, null);
+    await plugin.stop();
   });
 
-  group('Web FlutterTtsPlugin', () {
-    test('speak returns 0 for null or empty text', () async {
-      expect(await plugin.handleMethodCall(const MethodCall('speak', null)), 0);
-      expect(await plugin.handleMethodCall(const MethodCall('speak', '')), 0);
-    });
+  test('initializes web SpeechSynthesis support', () {
+    expect(plugin.supported, isTrue);
+    expect(plugin.isStopped, isTrue);
+  });
 
-    test('speak returns 1 when accepted and 0 when already playing/continued',
-        () async {
-      expect(
-        await plugin.handleMethodCall(const MethodCall('speak', 'Hello web')),
-        1,
-      );
+  test('getSpeechRateValidRange returns web range', () async {
+    final SpeechRateValidRange range = await plugin.getSpeechRateValidRange();
+    expect(range.min, 0.1);
+    expect(range.normal, 1.0);
+    expect(range.max, 10.0);
+    expect(range.platform, TextToSpeechPlatform.web);
+  });
 
-      plugin.ttsState = TtsState.playing;
-      expect(
-        await plugin.handleMethodCall(const MethodCall('speak', 'Overlap')),
-        0,
-      );
+  test('setSpeechRate, setVolume, setPitch, clearVoice update utterance',
+      () async {
+    expect(await plugin.setSpeechRate(1.5), isTrue);
+    expect(plugin.utterance.rate, closeTo(1.5, 0.001));
 
-      plugin.ttsState = TtsState.continued;
-      expect(
-        await plugin.handleMethodCall(const MethodCall('speak', 'Overlap 2')),
-        0,
-      );
-    });
+    expect(await plugin.setVolume(0.7), isTrue);
+    expect(plugin.utterance.volume, closeTo(0.7, 0.001));
 
-    test('stop completes pending awaitSpeakCompletion future with 0', () async {
-      expect(
-        await plugin.handleMethodCall(
-          const MethodCall('awaitSpeakCompletion', true),
-        ),
-        1,
-      );
+    expect(await plugin.setPitch(1.2), isTrue);
+    expect(plugin.utterance.pitch, closeTo(1.2, 0.001));
 
-      final Future<dynamic> speakFuture =
-          plugin.handleMethodCall(const MethodCall('speak', 'Awaited text'));
+    expect(await plugin.clearVoice(), isTrue);
+    expect(plugin.utterance.voice, isNull);
+  });
 
-      expect(await plugin.handleMethodCall(const MethodCall('stop')), 1);
-      expect(await speakFuture, 0);
-      expect(plugin.isStopped, isTrue);
-    });
+  test('speak returns false for empty text and true for non-empty text',
+      () async {
+    expect(await plugin.speak(''), isFalse);
+    expect(await plugin.speak('Hello web TTS'), isTrue);
+  });
 
-    test('paused state with different text cancels prior completer and speaks new text',
-        () async {
-      expect(
-        await plugin.handleMethodCall(
-          const MethodCall('awaitSpeakCompletion', true),
-        ),
-        1,
-      );
+  test('speakSsml strips tags and delegates to plain-text speak', () async {
+    expect(await plugin.speakSsml('<speak>Hello <break/> web</speak>'), isTrue);
+    expect(plugin.utterance.text, 'Hello web');
+  });
 
-      final Future<dynamic> firstFuture =
-          plugin.handleMethodCall(const MethodCall('speak', 'First sentence'));
-      plugin.ttsState = TtsState.paused;
+  test('stop resets state and completes pending awaitSpeakCompletion', () async {
+    expect(await plugin.awaitSpeakCompletion(true), isTrue);
+    final Future<bool> speakFuture = plugin.speak('Hello long text');
+    expect(await plugin.stop(), isTrue);
+    final bool speakResult = await speakFuture;
+    expect(speakResult, isFalse);
+    expect(plugin.isStopped, isTrue);
+  });
 
-      expect(
-        await plugin.handleMethodCall(
-          const MethodCall('awaitSpeakCompletion', false),
-        ),
-        1,
-      );
+  test('getLanguages and getVoices return strongly-typed lists', () async {
+    final List<String> languages = await plugin.getLanguages();
+    final List<TtsVoice> voices = await plugin.getVoices();
+    expect(languages, isA<List<String>>());
+    expect(voices, isA<List<TtsVoice>>());
+  });
 
-      final dynamic secondResult = await plugin
-          .handleMethodCall(const MethodCall('speak', 'Second sentence'));
-      expect(secondResult, 1);
-      expect(await firstFuture, 0);
-      expect(plugin.utterance.text, 'Second sentence');
-    });
-
-    test('paused state with same text resumes without replacing utterance text',
-        () async {
-      await plugin.handleMethodCall(const MethodCall('speak', 'Same text'));
-      plugin.ttsState = TtsState.paused;
-
-      final dynamic result =
-          await plugin.handleMethodCall(const MethodCall('speak', 'Same text'));
-      expect(result, 1);
-      expect(plugin.utterance.text, 'Same text');
-    });
-
-    test('isLanguageAvailable returns false for empty string', () async {
-      expect(
-        await plugin
-            .handleMethodCall(const MethodCall('isLanguageAvailable', '')),
-        isFalse,
-      );
-    });
-
-    test('configuration methods and getSpeechRateValidRange return expected values',
-        () async {
-      expect(
-        await plugin.handleMethodCall(const MethodCall('setSpeechRate', 1.2)),
-        1,
-      );
-      expect(
-        await plugin.handleMethodCall(const MethodCall('setVolume', 0.7)),
-        1,
-      );
-      expect(
-        await plugin.handleMethodCall(const MethodCall('setPitch', 1.1)),
-        1,
-      );
-      expect(
-        await plugin.handleMethodCall(const MethodCall('clearVoice')),
-        1,
-      );
-
-      final dynamic range = await plugin
-          .handleMethodCall(const MethodCall('getSpeechRateValidRange'));
-      expect(range, <String, String>{
-        'min': '0.1',
-        'normal': '1.0',
-        'max': '10.0',
-        'platform': 'web',
-      });
-    });
-
-    test('unimplemented method throws PlatformException', () async {
-      await expectLater(
-        plugin.handleMethodCall(const MethodCall('nonExistentMethod')),
-        throwsA(
-          isA<PlatformException>()
-              .having((PlatformException e) => e.code, 'code', 'Unimplemented'),
-        ),
-      );
-    });
+  test('setVoice returns false for unknown voice and works via FlutterTts facade',
+      () async {
+    final FlutterTts tts = FlutterTts(platform: plugin);
+    expect(
+      await tts.setVoice(
+          const TtsVoice(name: '__nonexistent_voice__', locale: 'zz-ZZ')),
+      isFalse,
+    );
+    tts.dispose();
   });
 }

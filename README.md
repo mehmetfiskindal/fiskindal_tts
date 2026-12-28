@@ -2,28 +2,20 @@
 
 [![pub package](https://img.shields.io/pub/v/fiskindal_tts.svg?style=for-the-badge&colorB=green)](https://pub.dev/packages/fiskindal_tts)
 
-A Flutter Text-to-Speech plugin for Android, iOS, macOS, Web, and Windows.
+A Flutter Text-to-Speech plugin for Android, iOS, macOS, Linux, Web, and Windows.
 
 ## Features
 
-- [x] Android, iOS, Web, Windows & macOS
-  - [x] speak
-  - [x] stop
-  - [x] get languages
-  - [x] set language
-  - [x] set speech rate
-  - [x] set speech volume
-  - [x] set speech pitch
-  - [x] get voices
-  - [x] set voice
-- [x] Android, iOS, Web & macOS
-  - [x] is language available
-- [x] Android, iOS, Web
-  - [x] speech marks (requires iOS 7+, Android 26+, and default voice engine for web)
-- [x] Android, iOS
-  - [x] synthesize to file (requires iOS 13+)
-- [x] Android, iOS, Web, & Windows
-  - [x] pause
+- [x] Android, iOS, macOS, Linux, Web & Windows
+  - [x] strongly-typed Dart API (`TtsVoice`, `TtsState`, `TtsProgress`, `TtsError`, `Stream`s)
+  - [x] `plugin_platform_interface` architecture
+  - [x] `speak`, `speakSsml` (native on iOS 16+, macOS 13+, Windows, Linux; plain-text fallback elsewhere)
+  - [x] cross-platform FIFO speech queue (`enqueue`, `enqueueAll`, `clearQueue`)
+  - [x] `stop`, `pause`, `getLanguages`, `setLanguage`, `setSpeechRate`, `setVolume`, `setPitch`, `getVoices`, `setVoice`, `clearVoice`
+- [x] Android, iOS, macOS, Windows
+  - [x] `synthesizeToFile` & `awaitSynthCompletion`
+- [x] Android, iOS, macOS, Web, Windows
+  - [x] word-level `onProgress` stream
 - [x] Android
   - [x] set silence
   - [x] is language installed
@@ -112,7 +104,7 @@ To use this plugin:
 dependencies:
   flutter:
     sdk: flutter
-  fiskindal_tts: ^4.2.6
+  fiskindal_tts: ^5.0.0
 ```
 
 - Import and instantiate `FlutterTts`:
@@ -230,7 +222,45 @@ await flutterTts.getMaxSpeechInputLength;
 await flutterTts.setAudioAttributesForNavigation();
 ```
 
-### Listening for platform calls
+### Streams, Voices, Queue & SSML (v5.0.0+)
+
+```dart
+final FlutterTts flutterTts = FlutterTts();
+
+// Listen to strongly-typed broadcast streams
+final stateSub = flutterTts.onStateChanged.listen((TtsState state) {
+  debugPrint('State: $state');
+});
+final progressSub = flutterTts.onProgress.listen((TtsProgress p) {
+  debugPrint('Word: ${p.word} (${p.start}-${p.end})');
+});
+final errorSub = flutterTts.onError.listen((TtsError err) {
+  debugPrint('Error: ${err.message}');
+});
+
+// Strongly-typed voices and languages
+final List<String> languages = await flutterTts.getLanguages;
+final List<TtsVoice> voices = await flutterTts.getVoices;
+if (voices.isNotEmpty) {
+  await flutterTts.setVoice(voices.first);
+}
+
+// SSML (native on iOS 16+, macOS 13+, Windows, Linux; tag-stripped fallback elsewhere)
+await flutterTts.speakSsml('<speak>Hello <break time="250ms"/> world!</speak>');
+
+// Cross-platform FIFO queue
+await flutterTts.enqueueAll(['First sentence.', 'Second sentence.']);
+```
+
+### Linux Setup
+
+Install `speech-dispatcher` development headers before building on Linux:
+
+```bash
+sudo apt install libspeechd-dev speech-dispatcher
+```
+
+### Listening for platform calls (Legacy `@Deprecated` Callbacks)
 
 ```dart
 flutterTts.setStartHandler(() {

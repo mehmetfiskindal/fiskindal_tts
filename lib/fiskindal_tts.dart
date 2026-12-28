@@ -1,390 +1,186 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 
-import 'package:flutter/services.dart';
-import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
+import 'package:flutter/foundation.dart' show VoidCallback, debugPrint;
 
+import 'src/models/tts_enums.dart';
+import 'src/models/tts_events.dart';
+import 'src/models/tts_voice.dart';
+import 'src/platform_interface/fiskindal_tts_platform.dart';
+import 'src/queue/tts_queue_controller.dart';
+
+export 'src/models/tts_enums.dart';
+export 'src/models/tts_events.dart';
+export 'src/models/tts_voice.dart';
+export 'src/platform_interface/fiskindal_tts_platform.dart';
+export 'src/platform_interface/method_channel_fiskindal_tts.dart';
+export 'src/queue/tts_queue_controller.dart' show TtsQueueItem;
+export 'src/utils/ssml_utils.dart';
+
+@Deprecated('Use FlutterTts.onError stream instead.')
 typedef ErrorHandler = void Function(dynamic message);
+
+@Deprecated('Use FlutterTts.onProgress stream instead.')
 typedef ProgressHandler = void Function(
     String text, int start, int end, String word);
 
-const String iosAudioCategoryOptionsKey = 'iosAudioCategoryOptionsKey';
-const String iosAudioCategoryKey = 'iosAudioCategoryKey';
-const String iosAudioModeKey = 'iosAudioModeKey';
-const String iosAudioCategoryAmbientSolo = 'iosAudioCategoryAmbientSolo';
-const String iosAudioCategoryAmbient = 'iosAudioCategoryAmbient';
-const String iosAudioCategoryPlayback = 'iosAudioCategoryPlayback';
-const String iosAudioCategoryPlaybackAndRecord =
-    'iosAudioCategoryPlaybackAndRecord';
-
-const String iosAudioCategoryOptionsMixWithOthers =
-    'iosAudioCategoryOptionsMixWithOthers';
-const String iosAudioCategoryOptionsDuckOthers =
-    'iosAudioCategoryOptionsDuckOthers';
-const String iosAudioCategoryOptionsInterruptSpokenAudioAndMixWithOthers =
-    'iosAudioCategoryOptionsInterruptSpokenAudioAndMixWithOthers';
-const String iosAudioCategoryOptionsAllowBluetooth =
-    'iosAudioCategoryOptionsAllowBluetooth';
-const String iosAudioCategoryOptionsAllowBluetoothA2DP =
-    'iosAudioCategoryOptionsAllowBluetoothA2DP';
-const String iosAudioCategoryOptionsAllowAirPlay =
-    'iosAudioCategoryOptionsAllowAirPlay';
-const String iosAudioCategoryOptionsDefaultToSpeaker =
-    'iosAudioCategoryOptionsDefaultToSpeaker';
-
-const String iosAudioModeDefault = 'iosAudioModeDefault';
-const String iosAudioModeGameChat = 'iosAudioModeGameChat';
-const String iosAudioModeMeasurement = 'iosAudioModeMeasurement';
-const String iosAudioModeMoviePlayback = 'iosAudioModeMoviePlayback';
-const String iosAudioModeSpokenAudio = 'iosAudioModeSpokenAudio';
-const String iosAudioModeVideoChat = 'iosAudioModeVideoChat';
-const String iosAudioModeVideoRecording = 'iosAudioModeVideoRecording';
-const String iosAudioModeVoiceChat = 'iosAudioModeVoiceChat';
-const String iosAudioModeVoicePrompt = 'iosAudioModeVoicePrompt';
-
-enum TextToSpeechPlatform { android, ios, macos, windows, web }
-
-/// Audio session category identifiers for iOS.
-///
-/// See also:
-/// * https://developer.apple.com/documentation/avfaudio/avaudiosession/category
-enum IosTextToSpeechAudioCategory {
-  /// The default audio session category.
-  ///
-  /// Your audio is silenced by screen locking and by the Silent switch.
-  ///
-  /// By default, using this category implies that your app’s audio
-  /// is nonmixable—activating your session will interrupt
-  /// any other audio sessions which are also nonmixable.
-  /// To allow mixing, use the [ambient] category instead.
-  ambientSolo,
-
-  /// The category for an app in which sound playback is nonprimary — that is,
-  /// your app also works with the sound turned off.
-  ///
-  /// This category is also appropriate for “play-along” apps,
-  /// such as a virtual piano that a user plays while the Music app is playing.
-  /// When you use this category, audio from other apps mixes with your audio.
-  /// Screen locking and the Silent switch (on iPhone, the Ring/Silent switch) silence your audio.
-  ambient,
-
-  /// The category for playing recorded music or other sounds
-  /// that are central to the successful use of your app.
-  ///
-  /// When using this category, your app audio continues
-  /// with the Silent switch set to silent or when the screen locks.
-  ///
-  /// By default, using this category implies that your app’s audio
-  /// is nonmixable—activating your session will interrupt
-  /// any other audio sessions which are also nonmixable.
-  /// To allow mixing for this category, use the
-  /// [IosTextToSpeechAudioCategoryOptions.mixWithOthers] option.
-  playback,
-
-  /// The category for recording (input) and playback (output) of audio,
-  /// such as for a Voice over Internet Protocol (VoIP) app.
-  ///
-  /// Your audio continues with the Silent switch set to silent and with the screen locked.
-  /// This category is appropriate for simultaneous recording and playback,
-  /// and also for apps that record and play back, but not simultaneously.
-  playAndRecord,
-}
-
-/// Audio session mode identifiers for iOS.
-///
-/// See also:
-/// * https://developer.apple.com/documentation/avfaudio/avaudiosession/mode
-enum IosTextToSpeechAudioMode {
-  /// The default audio session mode.
-  ///
-  /// You can use this mode with every [IosTextToSpeechAudioCategory].
-  defaultMode,
-
-  /// A mode that the GameKit framework sets on behalf of an application
-  /// that uses GameKit’s voice chat service.
-  ///
-  /// This mode is valid only with the
-  /// [IosTextToSpeechAudioCategory.playAndRecord] category.
-  ///
-  /// Don’t set this mode directly. If you need similar behavior and aren’t
-  /// using a `GKVoiceChat` object, use [voiceChat] or [videoChat] instead.
-  gameChat,
-
-  /// A mode that indicates that your app is performing measurement of audio input or output.
-  ///
-  /// Use this mode for apps that need to minimize the amount of
-  /// system-supplied signal processing to input and output signals.
-  /// If recording on devices with more than one built-in microphone,
-  /// the session uses the primary microphone.
-  ///
-  /// For use with the [IosTextToSpeechAudioCategory.playback] or
-  /// [IosTextToSpeechAudioCategory.playAndRecord] category.
-  ///
-  /// **Important:** This mode disables some dynamics processing on input and output signals,
-  /// resulting in a lower-output playback level.
-  measurement,
-
-  /// A mode that indicates that your app is playing back movie content.
-  ///
-  /// When you set this mode, the audio session uses signal processing to enhance
-  /// movie playback for certain audio routes such as built-in speaker or headphones.
-  /// You may only use this mode with the
-  /// [IosTextToSpeechAudioCategory.playback] category.
-  moviePlayback,
-
-  /// A mode used for continuous spoken audio to pause the audio when another app plays a short audio prompt.
-  ///
-  /// This mode is appropriate for apps that play continuous spoken audio,
-  /// such as podcasts or audio books. Setting this mode indicates that your app
-  /// should pause, rather than duck, its audio if another app plays
-  /// a spoken audio prompt. After the interrupting app’s audio ends, you can
-  /// resume your app’s audio playback.
-  spokenAudio,
-
-  /// A mode that indicates that your app is engaging in online video conferencing.
-  ///
-  /// Use this mode for video chat apps that use the
-  /// [IosTextToSpeechAudioCategory.playAndRecord] category.
-  /// When you set this mode, the audio session optimizes the device’s tonal
-  /// equalization for voice. It also reduces the set of allowable audio routes
-  /// to only those appropriate for video chat.
-  ///
-  /// Using this mode has the side effect of enabling the
-  /// [IosTextToSpeechAudioCategoryOptions.allowBluetooth] category option.
-  videoChat,
-
-  /// A mode that indicates that your app is recording a movie.
-  ///
-  /// This mode is valid only with the
-  /// [IosTextToSpeechAudioCategory.playAndRecord] category.
-  /// On devices with more than one built-in microphone,
-  /// the audio session uses the microphone closest to the video camera.
-  ///
-  /// Use this mode to ensure that the system provides appropriate audio-signal processing.
-  videoRecording,
-
-  /// A mode that indicates that your app is performing two-way voice communication,
-  /// such as using Voice over Internet Protocol (VoIP).
-  ///
-  /// Use this mode for Voice over IP (VoIP) apps that use the
-  /// [IosTextToSpeechAudioCategory.playAndRecord] category.
-  /// When you set this mode, the session optimizes the device’s tonal
-  /// equalization for voice and reduces the set of allowable audio routes
-  /// to only those appropriate for voice chat.
-  ///
-  /// Using this mode has the side effect of enabling the
-  /// [IosTextToSpeechAudioCategoryOptions.allowBluetooth] category option.
-  voiceChat,
-
-  /// A mode that indicates that your app plays audio using text-to-speech.
-  ///
-  /// Setting this mode allows for different routing behaviors when your app
-  /// is connected to certain audio devices, such as CarPlay.
-  /// An example of an app that uses this mode is a turn-by-turn navigation app
-  /// that plays short prompts to the user.
-  ///
-  /// Typically, apps of the same type also configure their sessions to use the
-  /// [IosTextToSpeechAudioCategoryOptions.duckOthers] and
-  /// [IosTextToSpeechAudioCategoryOptions.interruptSpokenAudioAndMixWithOthers] options.
-  voicePrompt,
-}
-
-/// Audio session category options for iOS.
-///
-/// See also:
-/// * https://developer.apple.com/documentation/avfaudio/avaudiosession/categoryoptions
-enum IosTextToSpeechAudioCategoryOptions {
-  /// An option that indicates whether audio from this session mixes with audio
-  /// from active sessions in other audio apps.
-  ///
-  /// You can set this option explicitly only if the audio session category
-  /// is [IosTextToSpeechAudioCategory.playAndRecord] or
-  /// [IosTextToSpeechAudioCategory.playback].
-  /// If you set the audio session category to [IosTextToSpeechAudioCategory.ambient],
-  /// the session automatically sets this option.
-  /// Likewise, setting the [duckOthers] or [interruptSpokenAudioAndMixWithOthers]
-  /// options also enables this option.
-  ///
-  /// If you set this option, your app mixes its audio with audio playing
-  /// in background apps, such as the Music app.
-  mixWithOthers,
-
-  /// An option that reduces the volume of other audio sessions while audio
-  /// from this session plays.
-  ///
-  /// You can set this option only if the audio session category is
-  /// [IosTextToSpeechAudioCategory.playAndRecord] or
-  /// [IosTextToSpeechAudioCategory.playback].
-  /// Setting it implicitly sets the [mixWithOthers] option.
-  ///
-  /// Use this option to mix your app’s audio with that of others.
-  /// While your app plays its audio, the system reduces the volume of other
-  /// audio sessions to make yours more prominent. If your app provides
-  /// occasional spoken audio, such as in a turn-by-turn navigation app
-  /// or an exercise app, you should also set the [interruptSpokenAudioAndMixWithOthers] option.
-  ///
-  /// Note that ducking begins when you activate your app’s audio session
-  /// and ends when you deactivate the session.
-  ///
-  /// See also:
-  /// * [FlutterTts.setSharedInstance]
-  duckOthers,
-
-  /// An option that determines whether to pause spoken audio content
-  /// from other sessions when your app plays its audio.
-  ///
-  /// You can set this option only if the audio session category is
-  /// [IosTextToSpeechAudioCategory.playAndRecord] or
-  /// [IosTextToSpeechAudioCategory.playback].
-  /// Setting this option also sets [mixWithOthers].
-  ///
-  /// If you set this option, the system mixes your audio with other
-  /// audio sessions, but interrupts (and stops) audio sessions that use the
-  /// [IosTextToSpeechAudioMode.spokenAudio] audio session mode.
-  /// It pauses the audio from other apps as long as your session is active.
-  /// After your audio session deactivates, the system resumes the interrupted app’s audio.
-  ///
-  /// Set this option if your app’s audio is occasional and spoken,
-  /// such as in a turn-by-turn navigation app or an exercise app.
-  /// This avoids intelligibility problems when two spoken audio apps mix.
-  /// If you set this option, also set the [duckOthers] option unless
-  /// you have a specific reason not to. Ducking other audio, rather than
-  /// interrupting it, is appropriate when the other audio isn’t spoken audio.
-  interruptSpokenAudioAndMixWithOthers,
-
-  /// An option that determines whether Bluetooth hands-free devices appear
-  /// as available input routes.
-  ///
-  /// You can set this option only if the audio session category is
-  /// [IosTextToSpeechAudioCategory.playAndRecord] or
-  /// [IosTextToSpeechAudioCategory.playback].
-  ///
-  /// You’re required to set this option to allow routing audio input and output
-  /// to a paired Bluetooth Hands-Free Profile (HFP) device.
-  /// If you clear this option, paired Bluetooth HFP devices don’t show up
-  /// as available audio input routes.
-  allowBluetooth,
-
-  /// An option that determines whether you can stream audio from this session
-  /// to Bluetooth devices that support the Advanced Audio Distribution Profile (A2DP).
-  ///
-  /// A2DP is a stereo, output-only profile intended for higher bandwidth
-  /// audio use cases, such as music playback.
-  /// The system automatically routes to A2DP ports if you configure an
-  /// app’s audio session to use the [IosTextToSpeechAudioCategory.ambient],
-  /// [IosTextToSpeechAudioCategory.ambientSolo], or
-  /// [IosTextToSpeechAudioCategory.playback] categories.
-  ///
-  /// Starting with iOS 10.0, apps using the
-  /// [IosTextToSpeechAudioCategory.playAndRecord] category may also allow
-  /// routing output to paired Bluetooth A2DP devices. To enable this behavior,
-  /// pass this category option when setting your audio session’s category.
-  ///
-  /// Note: If this option and the [allowBluetooth] option are both set,
-  /// when a single device supports both the Hands-Free Profile (HFP) and A2DP,
-  /// the system gives hands-free ports a higher priority for routing.
-  allowBluetoothA2DP,
-
-  /// An option that determines whether you can stream audio
-  /// from this session to AirPlay devices.
-  ///
-  /// Setting this option enables the audio session to route audio output
-  /// to AirPlay devices. You can only explicitly set this option if the
-  /// audio session’s category is set to [IosTextToSpeechAudioCategory.playAndRecord].
-  /// For most other audio session categories, the system sets this option implicitly.
-  allowAirPlay,
-
-  /// An option that determines whether audio from the session defaults to the built-in speaker instead of the receiver.
-  ///
-  /// You can set this option only when using the
-  /// [IosTextToSpeechAudioCategory.playAndRecord] category.
-  /// It’s used to modify the category’s routing behavior so that audio
-  /// is always routed to the speaker rather than the receiver if
-  /// no other accessories, such as headphones, are in use.
-  ///
-  /// When using this option, the system honors user gestures.
-  /// For example, plugging in a headset causes the route to change to
-  /// headset mic/headphones, and unplugging the headset causes the route
-  /// to change to built-in mic/speaker (as opposed to built-in mic/receiver)
-  /// when you’ve set this override.
-  ///
-  /// In the case of using a USB input-only accessory, audio input
-  /// comes from the accessory, and the system routes audio to the headphones,
-  /// if attached, or to the speaker if the headphones aren’t plugged in.
-  /// The use case is to route audio to the speaker instead of the receiver
-  /// in cases where the audio would normally go to the receiver.
-  defaultToSpeaker,
-}
-
-class SpeechRateValidRange {
-  final double min;
-  final double normal;
-  final double max;
-  final TextToSpeechPlatform platform;
-
-  SpeechRateValidRange(this.min, this.normal, this.max, this.platform);
-}
-
-// Provides Platform specific TTS services (Android: TextToSpeech, IOS: AVSpeechSynthesizer)
+/// Strongly-typed Flutter Text-to-Speech facade across Android, iOS, macOS,
+/// Windows, Linux, and Web.
 class FlutterTts {
-  static const MethodChannel _channel = MethodChannel('com.fiskindal.fiskindal_tts');
-  static final List<WeakReference<FlutterTts>> _instances =
-      <WeakReference<FlutterTts>>[];
-  static bool _isChannelHandlerRegistered = false;
+  FlutterTts({FiskindalTtsPlatform? platform})
+      : _platform = platform ?? FiskindalTtsPlatform.instance {
+    _queueController = TtsQueueController(_platform);
+    _attachLegacySubscriptions();
+  }
+
+  final FiskindalTtsPlatform _platform;
+  late final TtsQueueController _queueController;
 
   bool _disposed = false;
+
+  StreamSubscription<TtsState>? _stateSub;
+  StreamSubscription<TtsSynthState>? _synthStateSub;
+  StreamSubscription<TtsProgress>? _progressSub;
+  StreamSubscription<TtsError>? _errorSub;
 
   VoidCallback? startHandler;
   VoidCallback? completionHandler;
   VoidCallback? pauseHandler;
   VoidCallback? continueHandler;
   VoidCallback? cancelHandler;
+  // ignore: deprecated_member_use_from_same_package
   ProgressHandler? progressHandler;
+  // ignore: deprecated_member_use_from_same_package
   ErrorHandler? errorHandler;
 
-  FlutterTts() {
-    _instances.removeWhere((WeakReference<FlutterTts> ref) => ref.target == null);
-    _instances.add(WeakReference<FlutterTts>(this));
-    if (!_isChannelHandlerRegistered) {
-      _channel.setMethodCallHandler(_handlePlatformCall);
-      _isChannelHandlerRegistered = true;
-    }
-  }
-
-  static Future<void> _handlePlatformCall(MethodCall call) async {
-    final List<FlutterTts> active = <FlutterTts>[];
-    _instances.removeWhere((WeakReference<FlutterTts> ref) {
-      final FlutterTts? target = ref.target;
-      if (target == null || target._disposed) {
-        return true;
-      }
-      active.add(target);
-      return false;
+  void _attachLegacySubscriptions() {
+    _stateSub = _platform.onStateChanged.listen((TtsState state) {
+      if (_disposed) return;
+      _runSafely('onStateChanged($state)', () {
+        switch (state) {
+          case TtsState.playing:
+            startHandler?.call();
+            break;
+          case TtsState.stopped:
+            completionHandler?.call();
+            break;
+          case TtsState.paused:
+            pauseHandler?.call();
+            break;
+          case TtsState.continued:
+            continueHandler?.call();
+            break;
+          case TtsState.cancelled:
+            cancelHandler?.call();
+            break;
+        }
+      });
     });
 
-    if (active.isEmpty) {
-      if (_isChannelHandlerRegistered) {
-        _channel.setMethodCallHandler(null);
-        _isChannelHandlerRegistered = false;
-      }
-      return;
-    }
-
-    for (final FlutterTts instance in active) {
-      if (!instance._disposed) {
-        try {
-          await instance.platformCallHandler(call);
-        } catch (e, stack) {
-          debugPrint('FlutterTts handler error for ${call.method}: $e\n$stack');
+    _synthStateSub =
+        _platform.onSynthStateChanged.listen((TtsSynthState state) {
+      if (_disposed) return;
+      _runSafely('onSynthStateChanged($state)', () {
+        switch (state) {
+          case TtsSynthState.started:
+            startHandler?.call();
+            break;
+          case TtsSynthState.completed:
+            completionHandler?.call();
+            break;
         }
-      }
+      });
+    });
+
+    _progressSub = _platform.onProgress.listen((TtsProgress progress) {
+      if (_disposed) return;
+      _runSafely('onProgress', () {
+        progressHandler?.call(
+          progress.text,
+          progress.start,
+          progress.end,
+          progress.word,
+        );
+      });
+    });
+
+    _errorSub = _platform.onError.listen((TtsError error) {
+      if (_disposed) return;
+      _runSafely('onError', () {
+        errorHandler?.call(error.message);
+      });
+    });
+  }
+
+  void _runSafely(String eventName, VoidCallback fn) {
+    try {
+      fn();
+    } catch (e, stack) {
+      debugPrint('FlutterTts handler error for $eventName: $e\n$stack');
     }
   }
 
-  /// Releases platform callback handlers for this [FlutterTts] instance.
+  // ---------------------------------------------------------------------------
+  // Primary Stream API
+  // ---------------------------------------------------------------------------
+
+  /// Broadcast stream of speech playback lifecycle state transitions.
+  Stream<TtsState> get onStateChanged => _platform.onStateChanged;
+
+  /// Broadcast stream of `synthesizeToFile` lifecycle state transitions.
+  Stream<TtsSynthState> get onSynthStateChanged =>
+      _platform.onSynthStateChanged;
+
+  /// Broadcast stream of word-level progress events while speaking.
+  Stream<TtsProgress> get onProgress => _platform.onProgress;
+
+  /// Broadcast stream of speech and synthesis errors.
+  Stream<TtsError> get onError => _platform.onError;
+
+  /// Broadcast stream of pending queue length updates.
+  Stream<int> get onQueueLengthChanged => _queueController.onQueueLengthChanged;
+
+  // ---------------------------------------------------------------------------
+  // Cross-Platform Queue API
+  // ---------------------------------------------------------------------------
+
+  /// Number of pending items waiting in the cross-platform queue.
+  int get queueLength => _queueController.length;
+
+  /// Whether the cross-platform queue is actively speaking or draining items.
+  bool get isQueueProcessing => _queueController.isProcessing;
+
+  /// Unmodifiable snapshot of pending items in the cross-platform queue.
+  List<TtsQueueItem> get pendingQueueItems => _queueController.pendingItems;
+
+  /// Enqueues [text] (or SSML when [isSsml] is `true`) for sequential playback
+  /// across all platforms.
+  Future<void> enqueue(
+    String text, {
+    bool isSsml = false,
+    bool focus = false,
+  }) =>
+      _queueController.enqueue(text, isSsml: isSsml, focus: focus);
+
+  /// Enqueues multiple [texts] in FIFO order for sequential playback.
+  Future<void> enqueueAll(
+    Iterable<String> texts, {
+    bool isSsml = false,
+    bool focus = false,
+  }) =>
+      _queueController.enqueueAll(texts, isSsml: isSsml, focus: focus);
+
+  /// Clears all pending queued items. Pass [stopCurrent] as `true` to also
+  /// stop the currently playing utterance.
+  Future<void> clearQueue({bool stopCurrent = false}) =>
+      _queueController.clear(stopCurrent: stopCurrent);
+
+  // ---------------------------------------------------------------------------
+  // Core TTS Methods
+  // ---------------------------------------------------------------------------
+
+  /// Releases subscriptions, legacy handlers, and queue state for this instance.
   ///
-  /// Safe to call multiple times. When the last active instance is disposed,
-  /// the underlying [MethodChannel] handler is unregistered.
+  /// Safe to call multiple times.
   void dispose() {
     if (_disposed) return;
     _disposed = true;
@@ -396,348 +192,173 @@ class FlutterTts {
     progressHandler = null;
     errorHandler = null;
 
-    _instances.removeWhere((WeakReference<FlutterTts> ref) {
-      final FlutterTts? target = ref.target;
-      return target == null || identical(target, this);
-    });
-
-    if (_instances.isEmpty && _isChannelHandlerRegistered) {
-      _channel.setMethodCallHandler(null);
-      _isChannelHandlerRegistered = false;
-    }
+    _stateSub?.cancel();
+    _stateSub = null;
+    _synthStateSub?.cancel();
+    _synthStateSub = null;
+    _progressSub?.cancel();
+    _progressSub = null;
+    _errorSub?.cancel();
+    _errorSub = null;
+    _queueController.dispose();
   }
 
-  /// [Future] which sets speak's future to return on completion of the utterance
-  Future<dynamic> awaitSpeakCompletion(bool awaitCompletion) async =>
-      await _channel.invokeMethod('awaitSpeakCompletion', awaitCompletion);
+  /// Sets whether [speak] completes when the utterance finishes.
+  Future<bool> awaitSpeakCompletion(bool awaitCompletion) =>
+      _platform.awaitSpeakCompletion(awaitCompletion);
 
-  /// [Future] which sets synthesize to file's future to return on completion of the synthesize
-  /// ***Android, iOS, and macOS supported only***
-  Future<dynamic> awaitSynthCompletion(bool awaitCompletion) async =>
-      await _channel.invokeMethod('awaitSynthCompletion', awaitCompletion);
+  /// Sets whether [synthesizeToFile] completes when file synthesis finishes.
+  /// ***Android, iOS, macOS, and Windows supported***
+  Future<bool> awaitSynthCompletion(bool awaitCompletion) =>
+      _platform.awaitSynthCompletion(awaitCompletion);
 
-  /// [Future] which invokes the platform specific method for speaking
-  Future<dynamic> speak(String text, {bool focus = false}) async {
-    if (!kIsWeb && Platform.isAndroid) {
-      return await _channel.invokeMethod('speak', <String, dynamic>{
-        "text": text,
-        "focus": focus,
-      });
-    } else {
-      return await _channel.invokeMethod('speak', text);
-    }
+  /// Speaks plain [text].
+  Future<bool> speak(String text, {bool focus = false}) =>
+      _platform.speak(text, focus: focus);
+
+  /// Speaks [ssml] markup natively on iOS 16+, macOS 13+, Windows, and Linux,
+  /// falling back to tag-stripped plain text on Android, Web, and older Apple OS versions.
+  Future<bool> speakSsml(String ssml, {bool focus = false}) =>
+      _platform.speakSsml(ssml, focus: focus);
+
+  /// Pauses current speech playback.
+  Future<bool> pause() => _platform.pause();
+
+  /// Stops current speech playback and clears any active cross-platform queue.
+  Future<bool> stop() {
+    _queueController.cancelForExternalStop();
+    return _platform.stop();
   }
 
-  /// [Future] which invokes the platform specific method for pause
-  Future<dynamic> pause() async => await _channel.invokeMethod('pause');
+  /// Returns the maximum speech input length on Android, or `null` if unsupported.
+  Future<int?> get getMaxSpeechInputLength =>
+      _platform.getMaxSpeechInputLength();
 
-  /// [Future] which invokes the platform specific method for getMaxSpeechInputLength
-  /// ***Android supported only***
-  Future<int?> get getMaxSpeechInputLength async {
-    return await _channel.invokeMethod<int?>('getMaxSpeechInputLength');
-  }
+  /// Synthesizes [text] to an audio file at [fileName].
+  /// ***Android, iOS, macOS, and Windows supported***
+  Future<bool> synthesizeToFile(
+    String text,
+    String fileName, [
+    bool isFullPath = false,
+  ]) =>
+      _platform.synthesizeToFile(text, fileName, isFullPath: isFullPath);
 
-  /// [Future] which invokes the platform specific method for synthesizeToFile
-  /// ***Android and iOS supported only***
-  Future<dynamic> synthesizeToFile(String text, String fileName,
-          [bool isFullPath = false]) async =>
-      _channel.invokeMethod('synthesizeToFile', <String, dynamic>{
-        "text": text,
-        "fileName": fileName,
-        "isFullPath": isFullPath,
-      });
+  /// Sets the speaking language (BCP-47 tag, e.g. `en-US`, `tr-TR`).
+  Future<bool> setLanguage(String language) => _platform.setLanguage(language);
 
-  /// [Future] which invokes the platform specific method for setLanguage
-  Future<dynamic> setLanguage(String language) async =>
-      await _channel.invokeMethod('setLanguage', language);
+  /// Sets speech rate (typically `0.0` slowest to `1.0` fastest; see [getSpeechRateValidRange]).
+  Future<bool> setSpeechRate(double rate) => _platform.setSpeechRate(rate);
 
-  /// [Future] which invokes the platform specific method for setSpeechRate
-  /// Allowed values are in the range from 0.0 (slowest) to 1.0 (fastest)
-  Future<dynamic> setSpeechRate(double rate) async =>
-      await _channel.invokeMethod('setSpeechRate', rate);
+  /// Sets playback volume (`0.0` silent to `1.0` loudest).
+  Future<bool> setVolume(double volume) => _platform.setVolume(volume);
 
-  /// [Future] which invokes the platform specific method for setVolume
-  /// Allowed values are in the range from 0.0 (silent) to 1.0 (loudest)
-  Future<dynamic> setVolume(double volume) async =>
-      await _channel.invokeMethod('setVolume', volume);
+  /// Sets playback pitch (`1.0` default, typically `0.5` to `2.0`).
+  Future<bool> setPitch(double pitch) => _platform.setPitch(pitch);
 
-  /// [Future] which invokes the platform specific method for shared instance
-  /// ***iOS supported only***
-  Future<dynamic> setSharedInstance(bool sharedSession) async =>
-      await _channel.invokeMethod('setSharedInstance', sharedSession);
+  /// Sets shared audio session instance (iOS only).
+  Future<bool> setSharedInstance(bool sharedSession) =>
+      _platform.setSharedInstance(sharedSession);
 
-  /// [Future] which invokes the platform specific method for setting the autoStopSharedSession
-  /// default value is true
-  /// *** iOS, and macOS supported only***
-  Future<dynamic> autoStopSharedSession(bool autoStop) async =>
-      await _channel.invokeMethod('autoStopSharedSession', autoStop);
+  /// Controls whether the shared audio session auto-stops (iOS and macOS).
+  Future<bool> autoStopSharedSession(bool autoStop) =>
+      _platform.autoStopSharedSession(autoStop);
 
-  /// [Future] which invokes the platform specific method for setting audio category
-  /// ***Ios supported only***
-  Future<dynamic> setIosAudioCategory(IosTextToSpeechAudioCategory category,
-      List<IosTextToSpeechAudioCategoryOptions> options,
-      [IosTextToSpeechAudioMode mode =
-          IosTextToSpeechAudioMode.defaultMode]) async {
-    const categoryToString = <IosTextToSpeechAudioCategory, String>{
-      IosTextToSpeechAudioCategory.ambientSolo: iosAudioCategoryAmbientSolo,
-      IosTextToSpeechAudioCategory.ambient: iosAudioCategoryAmbient,
-      IosTextToSpeechAudioCategory.playback: iosAudioCategoryPlayback,
-      IosTextToSpeechAudioCategory.playAndRecord:
-          iosAudioCategoryPlaybackAndRecord,
-    };
-    const optionsToString = {
-      IosTextToSpeechAudioCategoryOptions.mixWithOthers:
-          'iosAudioCategoryOptionsMixWithOthers',
-      IosTextToSpeechAudioCategoryOptions.duckOthers:
-          'iosAudioCategoryOptionsDuckOthers',
-      IosTextToSpeechAudioCategoryOptions.interruptSpokenAudioAndMixWithOthers:
-          'iosAudioCategoryOptionsInterruptSpokenAudioAndMixWithOthers',
-      IosTextToSpeechAudioCategoryOptions.allowBluetooth:
-          'iosAudioCategoryOptionsAllowBluetooth',
-      IosTextToSpeechAudioCategoryOptions.allowBluetoothA2DP:
-          'iosAudioCategoryOptionsAllowBluetoothA2DP',
-      IosTextToSpeechAudioCategoryOptions.allowAirPlay:
-          'iosAudioCategoryOptionsAllowAirPlay',
-      IosTextToSpeechAudioCategoryOptions.defaultToSpeaker:
-          'iosAudioCategoryOptionsDefaultToSpeaker',
-    };
-    const modeToString = <IosTextToSpeechAudioMode, String>{
-      IosTextToSpeechAudioMode.defaultMode: iosAudioModeDefault,
-      IosTextToSpeechAudioMode.gameChat: iosAudioModeGameChat,
-      IosTextToSpeechAudioMode.measurement: iosAudioModeMeasurement,
-      IosTextToSpeechAudioMode.moviePlayback: iosAudioModeMoviePlayback,
-      IosTextToSpeechAudioMode.spokenAudio: iosAudioModeSpokenAudio,
-      IosTextToSpeechAudioMode.videoChat: iosAudioModeVideoChat,
-      IosTextToSpeechAudioMode.videoRecording: iosAudioModeVideoRecording,
-      IosTextToSpeechAudioMode.voiceChat: iosAudioModeVoiceChat,
-      IosTextToSpeechAudioMode.voicePrompt: iosAudioModeVoicePrompt,
-    };
-    if (kIsWeb || !Platform.isIOS) return;
-    try {
-      return await _channel
-          .invokeMethod<dynamic>('setIosAudioCategory', <String, dynamic>{
-        iosAudioCategoryKey: categoryToString[category],
-        iosAudioCategoryOptionsKey:
-            options.map((o) => optionsToString[o]).toList(),
-        iosAudioModeKey: modeToString[mode],
-      });
-    } on PlatformException catch (e) {
-      debugPrint(
-          'setIosAudioCategory error, category: $category, mode: $mode, error: ${e.message}');
-    }
-  }
+  /// Sets iOS AVAudioSession category, options, and mode (iOS only).
+  Future<void> setIosAudioCategory(
+    IosTextToSpeechAudioCategory category,
+    List<IosTextToSpeechAudioCategoryOptions> options, [
+    IosTextToSpeechAudioMode mode = IosTextToSpeechAudioMode.defaultMode,
+  ]) =>
+      _platform.setIosAudioCategory(category, options, mode);
 
-  /// [Future] which invokes the platform specific method for setEngine
-  /// ***Android supported only***
-  Future<dynamic> setEngine(String engine) async =>
-      await _channel.invokeMethod('setEngine', engine);
+  /// Sets the TTS engine package name (Android only).
+  Future<bool> setEngine(String engine) => _platform.setEngine(engine);
 
-  /// [Future] which invokes the platform specific method for setPitch
-  /// 1.0 is default and ranges from .5 to 2.0
-  Future<dynamic> setPitch(double pitch) async =>
-      await _channel.invokeMethod('setPitch', pitch);
+  /// Sets the active TTS voice.
+  Future<bool> setVoice(TtsVoice voice) => _platform.setVoice(voice);
 
-  /// [Future] which invokes the platform specific method for setVoice
-  /// ***Android, iOS, and macOS supported only***
-  Future<dynamic> setVoice(Map<String, String> voice) async =>
-      await _channel.invokeMethod('setVoice', voice);
+  /// Resets the platform voice to the system default.
+  Future<bool> clearVoice() => _platform.clearVoice();
 
-  /// [Future] which resets the platform voice to the default
-  Future<dynamic> clearVoice() async =>
-      await _channel.invokeMethod('clearVoice');
+  /// Returns available language tags.
+  Future<List<String>> get getLanguages => _platform.getLanguages();
 
-  /// [Future] which invokes the platform specific method for stop
-  Future<dynamic> stop() async => await _channel.invokeMethod('stop');
+  /// Returns installed TTS engine package names (Android only).
+  Future<List<String>> get getEngines => _platform.getEngines();
 
-  /// [Future] which invokes the platform specific method for getLanguages
-  /// Android issues with API 21 & 22
-  /// Returns a list of available languages
-  Future<dynamic> get getLanguages async {
-    final languages = await _channel.invokeMethod('getLanguages');
-    return languages;
-  }
+  /// Returns the default TTS engine package name (Android only).
+  Future<String?> get getDefaultEngine => _platform.getDefaultEngine();
 
-  /// [Future] which invokes the platform specific method for getEngines
-  /// Returns a list of installed TTS engines
-  /// ***Android supported only***
-  Future<dynamic> get getEngines async {
-    final engines = await _channel.invokeMethod('getEngines');
-    return engines;
-  }
+  /// Returns the default voice if available (Android only).
+  Future<TtsVoice?> get getDefaultVoice => _platform.getDefaultVoice();
 
-  /// [Future] which invokes the platform specific method for getDefaultEngine
-  /// Returns a `String` of the default engine name
-  /// ***Android supported only ***
-  Future<dynamic> get getDefaultEngine async {
-    final engineName = await _channel.invokeMethod('getDefaultEngine');
-    return engineName;
-  }
+  /// Returns available voices as strongly-typed [TtsVoice] models.
+  Future<List<TtsVoice>> get getVoices => _platform.getVoices();
 
-  /// [Future] which invokes the platform specific method for getDefaultVoice
-  /// Returns a `Map` containing a voice name and locale
-  /// ***Android supported only ***
-  Future<dynamic> get getDefaultVoice async {
-    final voice = await _channel.invokeMethod('getDefaultVoice');
-    return voice;
-  }
+  /// Returns whether [language] is available on the device.
+  Future<bool> isLanguageAvailable(String language) =>
+      _platform.isLanguageAvailable(language);
 
-  /// [Future] which invokes the platform specific method for getVoices
-  /// Returns a `List` of `Maps` containing a voice name and locale
-  /// For iOS specifically, it also includes quality, gender, and identifier
-  /// ***Android, iOS, and macOS supported only***
-  Future<dynamic> get getVoices async {
-    final voices = await _channel.invokeMethod('getVoices');
-    return voices;
-  }
+  /// Returns whether [language] is installed locally (Android only).
+  Future<bool> isLanguageInstalled(String language) =>
+      _platform.isLanguageInstalled(language);
 
-  /// [Future] which invokes the platform specific method for isLanguageAvailable
-  /// Returns `true` or `false`
-  Future<dynamic> isLanguageAvailable(String language) async =>
-      await _channel.invokeMethod('isLanguageAvailable', language);
+  /// Returns installation status for each language in [languages] (Android only).
+  Future<Map<String, bool>> areLanguagesInstalled(List<String> languages) =>
+      _platform.areLanguagesInstalled(languages);
 
-  /// [Future] which invokes the platform specific method for isLanguageInstalled
-  /// Returns `true` or `false`
-  /// ***Android supported only***
-  Future<dynamic> isLanguageInstalled(String language) async =>
-      await _channel.invokeMethod('isLanguageInstalled', language);
+  /// Returns valid min/normal/max speech rate values for the current platform.
+  Future<SpeechRateValidRange> get getSpeechRateValidRange =>
+      _platform.getSpeechRateValidRange();
 
-  /// [Future] which invokes the platform specific method for areLanguagesInstalled
-  /// Returns a HashMap with `true` or `false` for each submitted language.
-  /// ***Android supported only***
-  Future<dynamic> areLanguagesInstalled(List<String> languages) async =>
-      await _channel.invokeMethod('areLanguagesInstalled', languages);
+  /// Sets silence duration in milliseconds before speaking (Android only).
+  Future<bool> setSilence(int timems) => _platform.setSilence(timems);
 
-  Future<SpeechRateValidRange> get getSpeechRateValidRange async {
-    final validRange = await _channel.invokeMethod('getSpeechRateValidRange')
-        as Map<dynamic, dynamic>;
-    final min = double.parse(validRange['min'].toString());
-    final normal = double.parse(validRange['normal'].toString());
-    final max = double.parse(validRange['max'].toString());
-    final platformStr = validRange['platform'].toString();
-    final platform =
-        TextToSpeechPlatform.values.firstWhere((e) => e.name == platformStr);
+  /// Sets native Android queue mode (`0` = QUEUE_FLUSH, `1` = QUEUE_ADD).
+  Future<bool> setQueueMode(int queueMode) => _platform.setQueueMode(queueMode);
 
-    return SpeechRateValidRange(min, normal, max, platform);
-  }
+  /// Configures Android audio attributes for navigation guidance.
+  Future<void> setAudioAttributesForNavigation() =>
+      _platform.setAudioAttributesForNavigation();
 
-  /// [Future] which invokes the platform specific method for setSilence
-  /// 0 means start the utterance immediately. If the value is greater than zero a silence period in milliseconds is set according to the parameter
-  /// ***Android supported only***
-  Future<dynamic> setSilence(int timems) async =>
-      await _channel.invokeMethod('setSilence', timems);
+  // ---------------------------------------------------------------------------
+  // Deprecated Legacy Callback Bridge (kept for v5.x migration)
+  // ---------------------------------------------------------------------------
 
-  /// [Future] which invokes the platform specific method for setQueueMode
-  /// 0 means QUEUE_FLUSH - Queue mode where all entries in the playback queue (media to be played and text to be synthesized) are dropped and replaced by the new entry.
-  /// Queues are flushed with respect to a given calling app. Entries in the queue from other calls are not discarded.
-  /// 1 means QUEUE_ADD - Queue mode where the new entry is added at the end of the playback queue.
-  /// ***Android supported only***
-  Future<dynamic> setQueueMode(int queueMode) async =>
-      await _channel.invokeMethod('setQueueMode', queueMode);
-
+  @Deprecated('Listen to onStateChanged (TtsState.playing) instead.')
   void setStartHandler(VoidCallback callback) {
     startHandler = callback;
   }
 
+  @Deprecated('Listen to onStateChanged (TtsState.stopped) instead.')
   void setCompletionHandler(VoidCallback callback) {
     completionHandler = callback;
   }
 
+  @Deprecated('Listen to onStateChanged (TtsState.continued) instead.')
   void setContinueHandler(VoidCallback callback) {
     continueHandler = callback;
   }
 
+  @Deprecated('Listen to onStateChanged (TtsState.paused) instead.')
   void setPauseHandler(VoidCallback callback) {
     pauseHandler = callback;
   }
 
+  @Deprecated('Listen to onStateChanged (TtsState.cancelled) instead.')
   void setCancelHandler(VoidCallback callback) {
     cancelHandler = callback;
   }
 
+  @Deprecated('Listen to onProgress stream instead.')
+  // ignore: deprecated_member_use_from_same_package
   void setProgressHandler(ProgressHandler callback) {
     progressHandler = callback;
   }
 
+  @Deprecated('Listen to onError stream instead.')
+  // ignore: deprecated_member_use_from_same_package
   void setErrorHandler(ErrorHandler handler) {
     errorHandler = handler;
-  }
-
-  /// Platform listeners
-  Future<dynamic> platformCallHandler(MethodCall call) async {
-    switch (call.method) {
-      case "speak.onStart":
-        if (startHandler != null) {
-          startHandler!();
-        }
-        break;
-
-      case "synth.onStart":
-        if (startHandler != null) {
-          startHandler!();
-        }
-        break;
-      case "speak.onComplete":
-        if (completionHandler != null) {
-          completionHandler!();
-        }
-        break;
-      case "synth.onComplete":
-        if (completionHandler != null) {
-          completionHandler!();
-        }
-        break;
-      case "speak.onPause":
-        if (pauseHandler != null) {
-          pauseHandler!();
-        }
-        break;
-      case "speak.onContinue":
-        if (continueHandler != null) {
-          continueHandler!();
-        }
-        break;
-      case "speak.onCancel":
-        if (cancelHandler != null) {
-          cancelHandler!();
-        }
-        break;
-      case "speak.onError":
-        if (errorHandler != null) {
-          errorHandler!(call.arguments);
-        }
-        break;
-      case 'speak.onProgress':
-        if (progressHandler != null && call.arguments is Map<dynamic, dynamic>) {
-          final Map<dynamic, dynamic> args =
-              call.arguments as Map<dynamic, dynamic>;
-          final Object? textVal = args['text'];
-          final Object? wordVal = args['word'];
-          final int? start = int.tryParse(args['start']?.toString() ?? '');
-          final int? end = int.tryParse(args['end']?.toString() ?? '');
-          if (textVal != null &&
-              wordVal != null &&
-              start != null &&
-              end != null) {
-            progressHandler!(
-              textVal.toString(),
-              start,
-              end,
-              wordVal.toString(),
-            );
-          }
-        }
-        break;
-      case "synth.onError":
-        if (errorHandler != null) {
-          errorHandler!(call.arguments);
-        }
-        break;
-      default:
-        debugPrint('Unknown method ${call.method}');
-    }
-  }
-
-  Future<void> setAudioAttributesForNavigation() async {
-    await _channel.invokeMethod('setAudioAttributesForNavigation');
   }
 }

@@ -28,6 +28,7 @@ final class SwiftFlutterTtsPluginTests: XCTestCase {
   func testWrongTypedArgumentsReturnInvalidArgumentsError() {
     let badCalls: [(String, Any?)] = [
       ("speak", 123),
+      ("speakSsml", 123),
       ("awaitSpeakCompletion", "yes"),
       ("awaitSynthCompletion", "no"),
       ("setLanguage", 42),
@@ -111,5 +112,10 @@ final class SwiftFlutterTtsPluginTests: XCTestCase {
     XCTAssertNotNil(range?["min"])
     XCTAssertNotNil(range?["normal"])
     XCTAssertNotNil(range?["max"])
+  }
+
+  func testSpeakSsmlAcceptsMarkupAndReturnsOne() {
+    let result = invoke("speakSsml", arguments: "<speak>Hello <break time=\"100ms\"/> world</speak>")
+    XCTAssertEqual(result as? Int, 1)
   }
 }

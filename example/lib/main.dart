@@ -17,17 +17,17 @@ class MyApp extends StatefulWidget {
   MyAppState createState() => MyAppState();
 }
 
-enum TtsState { playing, stopped, paused, continued }
-
 class MyAppState extends State<MyApp> {
   late FlutterTts flutterTts;
+  StreamSubscription<TtsState>? _stateSub;
+  StreamSubscription<TtsError>? _errorSub;
   List<String?> rawEngines = [];
   List<DropdownMenuItem<String?>> engineItems = [];
   String? engine;
-  List<Map<String, String>?> rawVoices = [];
-  List<DropdownMenuItem<Map<String, String>?>> voiceItems = [];
+  List<TtsVoice> rawVoices = [];
+  List<DropdownMenuItem<TtsVoice?>> voiceItems = [];
   Completer<void> _voiceDataReadyCompleter = Completer<void>();
-  Map<String, String>? voice;
+  TtsVoice? voice;
   bool getDefaultVoiceRetried = false;
   List<String?> rawLanguages = [];
   List<DropdownMenuItem<String?>> languageItems = [];
@@ -51,6 +51,7 @@ class MyAppState extends State<MyApp> {
   bool get isIOS => !kIsWeb && Platform.isIOS;
   bool get isMacOS => !kIsWeb && Platform.isMacOS;
   bool get isWindows => !kIsWeb && Platform.isWindows;
+  bool get isLinux => !kIsWeb && Platform.isLinux;
   bool get isWeb => kIsWeb;
 
   @override
@@ -68,44 +69,18 @@ class MyAppState extends State<MyApp> {
 
     _setAwaitOptions();
 
-    flutterTts.setStartHandler(() {
+    _stateSub = flutterTts.onStateChanged.listen((TtsState state) {
+      if (!mounted) return;
       setState(() {
-        if (kDebugMode) debugPrint("TtsState: Playing");
-        ttsState = TtsState.playing;
+        if (kDebugMode) debugPrint('TtsState: $state');
+        ttsState = state == TtsState.cancelled ? TtsState.stopped : state;
       });
     });
 
-    flutterTts.setCompletionHandler(() {
+    _errorSub = flutterTts.onError.listen((TtsError error) {
+      if (!mounted) return;
       setState(() {
-        if (kDebugMode) debugPrint("TtsState: Complete");
-        ttsState = TtsState.stopped;
-      });
-    });
-
-    flutterTts.setCancelHandler(() {
-      setState(() {
-        if (kDebugMode) debugPrint("TtsState: Cancel");
-        ttsState = TtsState.stopped;
-      });
-    });
-
-    flutterTts.setPauseHandler(() {
-      setState(() {
-        if (kDebugMode) debugPrint("TtsState: Paused");
-        ttsState = TtsState.paused;
-      });
-    });
-
-    flutterTts.setContinueHandler(() {
-      setState(() {
-        if (kDebugMode) debugPrint("TtsState: Continued");
-        ttsState = TtsState.continued;
-      });
-    });
-
-    flutterTts.setErrorHandler((msg) {
-      setState(() {
-        if (kDebugMode) debugPrint("TtsState: Error: $msg");
+        if (kDebugMode) debugPrint('TtsState: Error: ${error.message}');
         ttsState = TtsState.stopped;
       });
     });
@@ -118,19 +93,19 @@ class MyAppState extends State<MyApp> {
     await _getDefaultVoice();
   }
 
-  Future<dynamic> _getEngines() async => await flutterTts.getEngines;
+  Future<List<String>> _getEngines() async => await flutterTts.getEngines;
 
-  Future<dynamic> _getVoices() async => await flutterTts.getVoices;
+  Future<List<TtsVoice>> _getVoices() async => await flutterTts.getVoices;
 
-  Future<dynamic> _getLanguages() async => await flutterTts.getLanguages;
+  Future<List<String>> _getLanguages() async => await flutterTts.getLanguages;
 
   Future<void> _getDefaultEngine() async {
     if (!isAndroid) return; // safety-check
     if (kDebugMode) debugPrint('_getDefaultEngine...');
-    var e = await flutterTts.getDefaultEngine;
+    final String? e = await flutterTts.getDefaultEngine;
     if (e != null) {
       if (kDebugMode) debugPrint('Default Engine: $e');
-      setState(() => engine = e as String);
+      setState(() => engine = e);
     }
   }
 
@@ -158,21 +133,20 @@ class MyAppState extends State<MyApp> {
     if (rawVoices.isEmpty) return;
 
     if (isAndroid) {
-      var defVoice = await flutterTts.getDefaultVoice;
+      final TtsVoice? defVoice = await flutterTts.getDefaultVoice;
       if (kDebugMode) debugPrint('Android Default Voice: $defVoice');
       if (defVoice != null) {
-        var rawVoice = rawVoices.firstWhere((v) => mapEquals(v, defVoice));
+        final TtsVoice rawVoice = rawVoices.firstWhere(
+          (TtsVoice v) => v == defVoice,
+          orElse: () => rawVoices.first,
+        );
         voice = rawVoice;
-        if (voice != null) changedVoicesDropDownItem(voice);
+        changedVoicesDropDownItem(voice);
       }
     } else {
       String myLocale;
-      // Web may return just the language code, e.g. "de", if the browser's
-      // Settings/Language contains preferred language entries containing only
-      // the language without a region (e.g. "German" and not "German (Germany)").
       Locale deviceLocale = WidgetsBinding.instance.platformDispatcher.locale;
       if (kDebugMode) debugPrint('Device Locale (ISO): $deviceLocale');
-      // TTS uses Unicode BCP47 Locale Identifiers instead of the ISO standard
       myLocale = deviceLocale.toLanguageTag();
       if (kIsWeb && !myLocale.contains('-')) {
         var webLocale = getBrowserLanguage();
@@ -180,13 +154,16 @@ class MyAppState extends State<MyApp> {
         if (webLocale != null) myLocale = webLocale;
       }
       if (kDebugMode) debugPrint('Device/Browser Locale (BCP47): $myLocale');
-      // TTS auto-selects the first matching raw voice with locale
-      var rawVoice = rawVoices.firstWhere((v) => v?['locale'] == myLocale,
-          orElse: () => rawVoices
-              .firstWhere((v) => v?['locale']?.startsWith(myLocale) ?? false));
+      final TtsVoice rawVoice = rawVoices.firstWhere(
+        (TtsVoice v) => v.locale == myLocale,
+        orElse: () => rawVoices.firstWhere(
+          (TtsVoice v) => v.locale.startsWith(myLocale),
+          orElse: () => rawVoices.first,
+        ),
+      );
       voice = rawVoice;
       if (kDebugMode) debugPrint('Computed Default Voice: $voice');
-      if (voice != null) changedVoicesDropDownItem(voice);
+      changedVoicesDropDownItem(voice);
     }
   }
 
@@ -207,17 +184,19 @@ class MyAppState extends State<MyApp> {
   }
 
   Future<void> _stop() async {
-    var result = await flutterTts.stop();
-    if (result == 1) setState(() => ttsState = TtsState.stopped);
+    final bool result = await flutterTts.stop();
+    if (result) setState(() => ttsState = TtsState.stopped);
   }
 
   Future<void> _pause() async {
-    var result = await flutterTts.pause();
-    if (result == 1) setState(() => ttsState = TtsState.paused);
+    final bool result = await flutterTts.pause();
+    if (result) setState(() => ttsState = TtsState.paused);
   }
 
   @override
   void dispose() {
+    _stateSub?.cancel();
+    _errorSub?.cancel();
     flutterTts.stop();
     flutterTts.dispose();
     super.dispose();
@@ -256,25 +235,22 @@ class MyAppState extends State<MyApp> {
     await _getDefaultVoice();
   }
 
-  List<DropdownMenuItem<Map<String, String>?>> getVoicesDropDownMenuItems(
-      List<dynamic> voices) {
+  List<DropdownMenuItem<TtsVoice?>> getVoicesDropDownMenuItems(
+      List<TtsVoice> voices) {
     if (kDebugMode) {
       debugPrint('getVoicesDropDownMenuItems: voices count: ${voices.length}');
     }
     if (kDebugMode) debugPrint("voiceItems.count: ${voiceItems.length}");
     if (voiceItems.isEmpty) {
       rawVoices.clear();
-      for (dynamic item in voices) {
-        // if (kDebugMode) debugPrint('Voice: $item');
-        var v = Map<String, String>.from(item);
-        rawVoices.add(v); // remains unsorted
-        // if (kDebugMode) debugPrint('Raw Voice: $v');
-        var menuItem = DropdownMenuItem<Map<String, String>?>(
+      for (final TtsVoice v in voices) {
+        rawVoices.add(v);
+        final DropdownMenuItem<TtsVoice?> menuItem = DropdownMenuItem<TtsVoice?>(
           value: v,
-          child: Text("${v['name']} (${v['locale']})"),
+          child: Text('${v.name} (${v.locale})'),
         );
-        if (!voiceItems
-            .any((element) => mapEquals(element.value, menuItem.value))) {
+        if (!voiceItems.any((DropdownMenuItem<TtsVoice?> element) =>
+            element.value == menuItem.value)) {
           voiceItems.add(menuItem);
         }
       }
@@ -295,15 +271,14 @@ class MyAppState extends State<MyApp> {
     return voiceItems;
   }
 
-  Future<void> changedVoicesDropDownItem(
-      Map<String, String>? selectedVoice) async {
-    if (selectedVoice == null || selectedVoice.isEmpty) {
+  Future<void> changedVoicesDropDownItem(TtsVoice? selectedVoice) async {
+    if (selectedVoice == null) {
       return;
     }
     if (kDebugMode) debugPrint('changedVoicesDropDownItem...');
     await flutterTts.setVoice(selectedVoice);
     voice = selectedVoice;
-    language = selectedVoice['locale'];
+    language = selectedVoice.locale;
     setState(() {});
   }
 
@@ -341,15 +316,17 @@ class MyAppState extends State<MyApp> {
     if (isAndroid) {
       flutterTts
           .isLanguageInstalled(language!)
-          .then((value) => isCurrentLanguageInstalled = (value as bool));
+          .then((bool value) => isCurrentLanguageInstalled = value);
     } else {
       isCurrentLanguageInstalled = false;
     }
 
     // if the locale is changed, TTS auto-selects the first matching voice
     if (voiceItems.isNotEmpty) {
-      var voiceItem =
-          voiceItems.firstWhere((v) => v.value?['locale'] == selectedLanguage);
+      final DropdownMenuItem<TtsVoice?> voiceItem = voiceItems.firstWhere(
+        (DropdownMenuItem<TtsVoice?> v) => v.value?.locale == selectedLanguage,
+        orElse: () => voiceItems.first,
+      );
       voice = voiceItem.value;
       if (voice != null) changedVoicesDropDownItem(voice);
     }
@@ -446,14 +423,14 @@ class MyAppState extends State<MyApp> {
       if (!_voiceDataReadyCompleter.isCompleted) {
         _voiceDataReadyCompleter.complete(); // Safety complete
       }
-      return _voicesDropDownSection(<dynamic>[]);
+      return _voicesDropDownSection(const <TtsVoice>[]);
     } else {
-      return FutureBuilder<dynamic>(
+      return FutureBuilder<List<TtsVoice>>(
           future: _getVoices(),
-          builder: (BuildContext context, AsyncSnapshot<dynamic> snapshot) {
+          builder: (BuildContext context, AsyncSnapshot<List<TtsVoice>> snapshot) {
             if (snapshot.connectionState == ConnectionState.done) {
               if (snapshot.hasData) {
-                return _voicesDropDownSection(snapshot.data as List<dynamic>);
+                return _voicesDropDownSection(snapshot.data!);
               } else if (snapshot.hasError) {
                 if (!_voiceDataReadyCompleter.isCompleted) {
                   _voiceDataReadyCompleter.completeError(
@@ -540,10 +517,10 @@ class MyAppState extends State<MyApp> {
     );
   }
 
-  Widget _voicesDropDownSection(List<dynamic> voices) {
+  Widget _voicesDropDownSection(List<TtsVoice> voices) {
     return Container(
       padding: const EdgeInsets.only(top: 10.0),
-      child: DropdownButton<Map<String, String>?>(
+      child: DropdownButton<TtsVoice?>(
         value: voice,
         hint: const Text('Choose a voice'),
         items: getVoicesDropDownMenuItems(voices),
