@@ -111,32 +111,37 @@ void main() {
     final double initialPitch = state.pitch;
     final double initialRate = state.rate;
 
-    // Trigger onChanged on each slider via widget callback to verify UI wiring.
-    tester.widget<Slider>(sliders.at(0)).onChanged!(0.4);
-    tester.widget<Slider>(sliders.at(1)).onChanged!(1.5);
-    tester.widget<Slider>(sliders.at(2)).onChanged!(0.8);
+    // Drag each slider through real pointer gestures to verify hit-testing and wiring.
+    await tester.ensureVisible(sliders.at(0));
+    await tester.drag(sliders.at(0), const Offset(-120, 0));
+    await tester.ensureVisible(sliders.at(1));
+    await tester.drag(sliders.at(1), const Offset(120, 0));
+    await tester.ensureVisible(sliders.at(2));
+    await tester.drag(sliders.at(2), const Offset(120, 0));
     await tester.pumpAndSettle();
 
-    expect(state.volume, isNot(initialVolume));
-    expect(state.pitch, isNot(initialPitch));
-    expect(state.rate, isNot(initialRate));
+    expect(state.volume, lessThan(initialVolume));
+    expect(state.pitch, greaterThan(initialPitch));
+    expect(state.rate, greaterThan(initialRate));
 
     log.clear();
+    await tester.ensureVisible(find.byType(TextField));
     await tester.enterText(find.byType(TextField), 'Slider test');
+    await tester.ensureVisible(find.byIcon(Icons.play_arrow));
     await tester.tap(find.byIcon(Icons.play_arrow));
     await tester.pumpAndSettle();
 
     expect(
       log.firstWhere((MethodCall c) => c.method == 'setVolume').arguments,
-      closeTo(0.4, 0.001),
+      closeTo(state.volume, 0.001),
     );
     expect(
       log.firstWhere((MethodCall c) => c.method == 'setPitch').arguments,
-      closeTo(1.5, 0.001),
+      closeTo(state.pitch, 0.001),
     );
     expect(
       log.firstWhere((MethodCall c) => c.method == 'setSpeechRate').arguments,
-      closeTo(0.8, 0.001),
+      closeTo(state.rate, 0.001),
     );
   });
 

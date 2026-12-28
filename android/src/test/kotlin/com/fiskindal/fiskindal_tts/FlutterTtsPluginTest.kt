@@ -8,10 +8,10 @@ import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.mockito.Mockito.any
 import org.mockito.Mockito.anyString
 import org.mockito.Mockito.eq
 import org.mockito.Mockito.isNull
@@ -52,10 +52,13 @@ class FlutterTtsPluginTest {
             MethodCall("speak", mapOf("text" to 123, "focus" to false)),
             MethodCall("speak", mapOf("text" to "hi", "focus" to "yes")),
             MethodCall("synthesizeToFile", "not_a_map"),
+            MethodCall("synthesizeToFile", mapOf("text" to "hi")),
+            MethodCall("synthesizeToFile", mapOf("fileName" to "a.wav")),
             MethodCall("synthesizeToFile", mapOf("text" to 123, "fileName" to "a.wav", "isFullPath" to true)),
             MethodCall("synthesizeToFile", mapOf("text" to "hi", "fileName" to "a.wav", "isFullPath" to "true")),
             MethodCall("setVoice", "not_a_map"),
             MethodCall("setVoice", mapOf("name" to 123)),
+            MethodCall("setVoice", mapOf(123 to "en-US")),
             MethodCall("areLanguagesInstalled", "en-US"),
             MethodCall("areLanguagesInstalled", listOf(123)),
         )
@@ -69,17 +72,25 @@ class FlutterTtsPluginTest {
 
     @Test
     fun setVolumeAndSetPitchValidateRanges() {
-        val invalidVol = mock(MethodChannel.Result::class.java)
-        plugin.onMethodCall(MethodCall("setVolume", 1.5), invalidVol)
-        verify(invalidVol).success(0)
+        val highVol = mock(MethodChannel.Result::class.java)
+        plugin.onMethodCall(MethodCall("setVolume", 1.5), highVol)
+        verify(highVol).success(0)
+
+        val lowVol = mock(MethodChannel.Result::class.java)
+        plugin.onMethodCall(MethodCall("setVolume", -0.1), lowVol)
+        verify(lowVol).success(0)
 
         val validVol = mock(MethodChannel.Result::class.java)
         plugin.onMethodCall(MethodCall("setVolume", 0.8), validVol)
         verify(validVol).success(1)
 
-        val invalidPitch = mock(MethodChannel.Result::class.java)
-        plugin.onMethodCall(MethodCall("setPitch", 3.0), invalidPitch)
-        verify(invalidPitch).success(0)
+        val highPitch = mock(MethodChannel.Result::class.java)
+        plugin.onMethodCall(MethodCall("setPitch", 3.0), highPitch)
+        verify(highPitch).success(0)
+
+        val lowPitch = mock(MethodChannel.Result::class.java)
+        plugin.onMethodCall(MethodCall("setPitch", 0.2), lowPitch)
+        verify(lowPitch).success(0)
 
         val validPitch = mock(MethodChannel.Result::class.java)
         plugin.onMethodCall(MethodCall("setPitch", 1.2), validPitch)
@@ -110,6 +121,38 @@ class FlutterTtsPluginTest {
 
         verify(pendingSpeak, times(1)).success(0)
         verify(pendingSynth, times(1)).success(0)
+
+        val speakingField = plugin.javaClass.getDeclaredField("speaking").apply { isAccessible = true }
+        val synthField = plugin.javaClass.getDeclaredField("synth").apply { isAccessible = true }
+        assertFalse(speakingField.getBoolean(plugin))
+        assertFalse(synthField.getBoolean(plugin))
+    }
+
+    @Test
+    fun utteranceProgressListenerRoutesStfPrefixSeparatelyFromSpeak() {
+        val listenerField = plugin.javaClass.getDeclaredField("utteranceProgressListener")
+        listenerField.isAccessible = true
+        val listener = listenerField.get(plugin) as android.speech.tts.UtteranceProgressListener
+
+        val pendingSpeak = mock(MethodChannel.Result::class.java)
+        val pendingSynth = mock(MethodChannel.Result::class.java)
+        setPrivateField(plugin, "awaitSpeakCompletion", true)
+        setPrivateField(plugin, "awaitSynthCompletion", true)
+        setPrivateField(plugin, "speaking", true)
+        setPrivateField(plugin, "synth", true)
+        setPrivateField(plugin, "speakResult", pendingSpeak)
+        setPrivateField(plugin, "synthResult", pendingSynth)
+
+        listener.onStop("STF_test-id", true)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        verify(pendingSynth, times(1)).success(0)
+        verify(pendingSpeak, times(0)).success(0)
+
+        listener.onStop("SPEAK_test-id", true)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        verify(pendingSpeak, times(1)).success(0)
     }
 
     @Test

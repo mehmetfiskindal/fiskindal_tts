@@ -18,10 +18,15 @@ void main() {
   });
 
   tearDown(() async {
-    await flutterTts.stop();
-    flutterTts.dispose();
-    if (tempSynthFile != null && tempSynthFile!.existsSync()) {
-      tempSynthFile!.deleteSync();
+    try {
+      await flutterTts.awaitSpeakCompletion(false);
+      await flutterTts.awaitSynthCompletion(false);
+      await flutterTts.stop();
+    } finally {
+      flutterTts.dispose();
+      if (tempSynthFile != null && tempSynthFile!.existsSync()) {
+        tempSynthFile!.deleteSync();
+      }
     }
   });
 
