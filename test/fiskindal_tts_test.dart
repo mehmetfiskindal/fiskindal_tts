@@ -88,6 +88,8 @@ void main() {
       expect(await flutterTts.setQueueMode(1), 1);
       expect(await flutterTts.awaitSpeakCompletion(true), 1);
       expect(await flutterTts.awaitSynthCompletion(true), 1);
+      expect(await flutterTts.setSharedInstance(true), 1);
+      expect(await flutterTts.autoStopSharedSession(false), 1);
       expect(await flutterTts.synthesizeToFile('Hello', 'out.wav', true), 1);
       await flutterTts.setAudioAttributesForNavigation();
 
@@ -102,9 +104,40 @@ void main() {
         'setQueueMode',
         'awaitSpeakCompletion',
         'awaitSynthCompletion',
+        'setSharedInstance',
+        'autoStopSharedSession',
         'synthesizeToFile',
         'setAudioAttributesForNavigation',
       ]);
+    });
+
+    test('setIosAudioCategory is a no-op on non-iOS platforms', () async {
+      await flutterTts.setIosAudioCategory(
+        IosTextToSpeechAudioCategory.playback,
+        <IosTextToSpeechAudioCategoryOptions>[
+          IosTextToSpeechAudioCategoryOptions.mixWithOthers,
+        ],
+        IosTextToSpeechAudioMode.voicePrompt,
+      );
+      expect(log, isEmpty);
+    });
+
+    test('propagates PlatformException from native INVALID_ARGUMENTS', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall methodCall) async {
+        throw PlatformException(
+          code: 'INVALID_ARGUMENTS',
+          message: 'bad args',
+        );
+      });
+
+      await expectLater(
+        flutterTts.speak('Hello'),
+        throwsA(
+          isA<PlatformException>()
+              .having((PlatformException e) => e.code, 'code', 'INVALID_ARGUMENTS'),
+        ),
+      );
     });
 
     test('getters return expected values', () async {
@@ -197,6 +230,24 @@ void main() {
       expect(progressWord, 'world');
       expect(lastError, 'tts_failed');
     });
+
+    test('dispatches synth lifecycle and error handlers and ignores unknown methods',
+        () async {
+      final List<String> events = <String>[];
+      flutterTts.setStartHandler(() => events.add('start'));
+      flutterTts.setCompletionHandler(() => events.add('complete'));
+      flutterTts.setErrorHandler((dynamic msg) => events.add('error:$msg'));
+
+      await flutterTts.platformCallHandler(const MethodCall('synth.onStart'));
+      await flutterTts
+          .platformCallHandler(const MethodCall('synth.onComplete'));
+      await flutterTts
+          .platformCallHandler(const MethodCall('synth.onError', 'disk_full'));
+      await flutterTts
+          .platformCallHandler(const MethodCall('speak.unknownEvent'));
+
+      expect(events, <String>['start', 'complete', 'error:disk_full']);
+    });
   });
 
   group('Multi-instance & lifecycle', () {
@@ -275,6 +326,16 @@ void main() {
       second.dispose();
       await dispatchFromPlatform('speak.onStart');
       expect(secondCount, 2);
+
+      // Creating a new instance after all prior instances were disposed
+      // re-registers the platform MethodChannel handler cleanly.
+      final FlutterTts third = FlutterTts();
+      addTearDown(third.dispose);
+      int thirdCount = 0;
+      third.setStartHandler(() => thirdCount++);
+
+      await dispatchFromPlatform('speak.onStart');
+      expect(thirdCount, 1);
     });
 
     test('dispose inside callback does not break sibling dispatch', () async {
@@ -306,6 +367,8 @@ void main() {
       });
 
       await flutterTts
+          .platformCallHandler(const MethodCall('speak.onProgress', null));
+      await flutterTts
           .platformCallHandler(const MethodCall('speak.onProgress', 'bad'));
       await flutterTts.platformCallHandler(
         const MethodCall('speak.onProgress', <String, dynamic>{'text': 'hi'}),
@@ -318,6 +381,19 @@ void main() {
           'word': 'h',
         }),
       );
+      await flutterTts.platformCallHandler(
+        const MethodCall('speak.onProgress', <String, dynamic>{
+          'text': 'hi',
+          'start': '0',
+          'end': 'bad',
+          'word': 'h',
+        }),
+      );
+      await dispatchFromPlatform('speak.onProgress', <String, dynamic>{
+        'text': 'hi',
+        'start': 0,
+        'end': 2,
+      });
 
       expect(progressCalls, 0);
     });

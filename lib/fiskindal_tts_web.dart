@@ -168,10 +168,12 @@ class FlutterTtsPlugin {
         }
         if (isPaused) {
           if (utterance.text == text) {
+            final Completer<int>? resumeCompleter = awaitSpeakCompletion
+                ? (_speechCompleter ??= Completer<int>())
+                : null;
             synth.resume();
-            if (awaitSpeakCompletion) {
-              _speechCompleter ??= Completer<int>();
-              return _speechCompleter!.future;
+            if (resumeCompleter != null) {
+              return resumeCompleter.future;
             }
             return 1;
           }
@@ -180,13 +182,13 @@ class FlutterTtsPlugin {
           synth.cancel();
           ttsState = TtsState.stopped;
         }
-        if (awaitSpeakCompletion) {
-          _speechCompleter = Completer<int>();
-        }
+        final Completer<int>? completer =
+            awaitSpeakCompletion ? Completer<int>() : null;
+        _speechCompleter = completer;
         final SpeechSynthesisUtterance nextUtterance = _createNextUtterance(text);
         synth.speak(nextUtterance);
-        if (awaitSpeakCompletion) {
-          return _speechCompleter!.future;
+        if (completer != null) {
+          return completer.future;
         }
         return 1;
       case 'awaitSpeakCompletion':
