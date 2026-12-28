@@ -1,8 +1,8 @@
-# Text To Speech
+# fiskindal_tts
 
-[![pub package](https://img.shields.io/pub/v/flutter_tts.svg?style=for-the-badge&colorB=green)](https://pub.dartlang.org/packages/flutter_tts)
+[![pub package](https://img.shields.io/pub/v/fiskindal_tts.svg?style=for-the-badge&colorB=green)](https://pub.dev/packages/fiskindal_tts)
 
-A flutter text to speech plugin (Swift,Kotlin)
+A Flutter Text-to-Speech plugin for Android, iOS, macOS, Web, and Windows.
 
 ## Features
 
@@ -104,22 +104,33 @@ There's a known issue with integrating plugins that use Swift into a Flutter pro
 
 [Example](https://github.com/dlutton/flutter_tts/blob/master/example/lib/main.dart)
 
-To use this plugin :
+To use this plugin:
 
-- add the dependency to your [pubspec.yaml](https://github.com/dlutton/flutter_tts/blob/master/example/pubspec.yaml) file.
+- Add the dependency to your `pubspec.yaml` file:
 
 ```yaml
-  dependencies:
-    flutter:
-      sdk: flutter
-    flutter_tts:
+dependencies:
+  flutter:
+    sdk: flutter
+  fiskindal_tts: ^4.2.6
 ```
 
-- instantiate FlutterTts
+- Import and instantiate `FlutterTts`:
 
 ```dart
-FlutterTts flutterTts = FlutterTts();
+import 'package:fiskindal_tts/fiskindal_tts.dart';
 
+final FlutterTts flutterTts = FlutterTts();
+```
+
+- Call `dispose()` when the owning widget or controller is disposed so platform callbacks are unregistered cleanly:
+
+```dart
+@override
+void dispose() {
+  flutterTts.dispose();
+  super.dispose();
+}
 ```
 
 To set shared audio [instance](https://developer.apple.com/documentation/avfoundation/avaudiosession/1616504-sharedinstance) (iOS only):
@@ -265,6 +276,28 @@ flutterTts.setContinueHandler((msg) {
   });
 });
 
+```
+
+## Running Tests
+
+```bash
+# Static analysis
+flutter analyze
+
+# Dart VM unit tests
+flutter test
+
+# Web (Chrome) unit tests
+flutter test --platform chrome test/fiskindal_tts_web_test.dart
+
+# Example widget tests
+cd example && flutter test
+
+# Real-engine macOS integration tests
+cd example && flutter test integration_test/tts_integration_test.dart -d macos
+
+# Android native JUnit / Robolectric tests
+cd example/android && ./gradlew :fiskindal_tts:testDebugUnitTest --console=plain
 ```
 
 ## Getting Started

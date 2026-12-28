@@ -1,5 +1,19 @@
 # ChangeLog
 
+## 4.2.6
+
+### Features
+
+- **Dart:** Added `FlutterTts.dispose()` and safe multi-instance callback dispatching with per-instance exception isolation.
+- **Testing:** Added comprehensive local test suites across Dart VM, Chrome Web, Example widget tests, macOS real-engine integration tests, iOS/macOS `XCTest`, and Android `JUnit`/Robolectric.
+
+### Fixes
+
+- **Android:** Guarded method call arguments against malformed types and out-of-range values, fixed `speakResult`/`synthResult` lifecycle races, and separated `synthesizeToFile` (`STF_`) vs `speak` (`SPEAK_`) `onStop` handling.
+- **iOS & macOS:** Removed unsafe force-casts, synchronized `synthesizeToFile` state and utterance IDs with `NSLock`, prevented late synth `didCancel`/`didFinish` fallthrough into `speak.*` events, and fixed macOS 14+ audio format and `AVSpeechSynthesizer.write` completion.
+- **Windows:** Prevented hung `speakResult` callbacks, revoked UWP event tokens on cleanup, and guarded COM/argument handling.
+- **Web:** Fixed synchronous `onError` null-check crash in `speak`/`resume` when speech synthesis fails immediately.
+
 ## 4.2.5
 
 ### Fixes
