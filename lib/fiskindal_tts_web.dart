@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'package:flutter_web_plugins/flutter_web_plugins.dart';
 
@@ -16,7 +17,15 @@ class FlutterTtsPlugin {
 
   TtsState ttsState = TtsState.stopped;
 
-  Completer<dynamic>? _speechCompleter;
+  Completer<int>? _speechCompleter;
+
+  void _completeSpeechCompleter(int value) {
+    final Completer<int>? completer = _speechCompleter;
+    _speechCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(value);
+    }
+  }
 
   bool get isPlaying => ttsState == TtsState.playing;
 
@@ -45,7 +54,8 @@ class FlutterTtsPlugin {
       _listeners();
       supported = true;
     } catch (e) {
-      print('Initialization of TTS failed. Functions are disabled. Error: $e');
+      debugPrint(
+          'Initialization of TTS failed. Functions are disabled. Error: $e');
     }
   }
 
@@ -76,10 +86,7 @@ class FlutterTtsPlugin {
     // });
     utterance.onEnd = (JSAny e) {
       ttsState = TtsState.stopped;
-      if (_speechCompleter != null && !_speechCompleter!.isCompleted) {
-        _speechCompleter!.complete(1);
-      }
-      _speechCompleter = null;
+      _completeSpeechCompleter(1);
       t?.cancel();
       channel.invokeMethod("speak.onComplete", null);
     }.toJS;
@@ -96,10 +103,7 @@ class FlutterTtsPlugin {
 
     utterance.onError = (JSObject event) {
       ttsState = TtsState.stopped;
-      if (_speechCompleter != null && !_speechCompleter!.isCompleted) {
-        _speechCompleter!.complete(0);
-      }
-      _speechCompleter = null;
+      _completeSpeechCompleter(0);
       t?.cancel();
       channel.invokeMethod("speak.onError", event["error"]?.dartify());
     }.toJS;
@@ -132,15 +136,36 @@ class FlutterTtsPlugin {
     if (!supported) return;
     switch (call.method) {
       case 'speak':
-        final text = call.arguments as String?;
-        if (awaitSpeakCompletion) {
-          _speechCompleter = Completer();
+        final String? text = call.arguments as String?;
+        if (text == null || text.isEmpty) {
+          return 0;
         }
-        _speak(text);
-        if (awaitSpeakCompletion) {
-          return _speechCompleter?.future;
+        if (isPlaying || isContinued) {
+          return 0;
         }
-        break;
+        if (isPaused) {
+          if (utterance.text == text) {
+            synth.resume();
+            if (awaitSpeakCompletion) {
+              _speechCompleter ??= Completer<int>();
+              return _speechCompleter!.future;
+            }
+            return 1;
+          }
+          _completeSpeechCompleter(0);
+          t?.cancel();
+          synth.cancel();
+          ttsState = TtsState.stopped;
+        }
+        if (awaitSpeakCompletion) {
+          _speechCompleter = Completer<int>();
+        }
+        utterance.text = text;
+        synth.speak(utterance);
+        if (awaitSpeakCompletion) {
+          return _speechCompleter!.future;
+        }
+        return 1;
       case 'awaitSpeakCompletion':
         awaitSpeakCompletion = (call.arguments as bool?) ?? false;
         return 1;
@@ -195,27 +220,12 @@ class FlutterTtsPlugin {
     }
   }
 
-  void _speak(String? text) {
-    if (text == null || text.isEmpty) return;
-    if (ttsState == TtsState.stopped || ttsState == TtsState.paused) {
-      utterance.text = text;
-      if (ttsState == TtsState.paused) {
-        synth.resume();
-      } else {
-        synth.speak(utterance);
-      }
-    }
-  }
-
   void _stop() {
     if (ttsState != TtsState.stopped) {
       synth.cancel();
       ttsState = TtsState.stopped;
     }
-    if (_speechCompleter != null && !_speechCompleter!.isCompleted) {
-      _speechCompleter!.complete(0);
-    }
-    _speechCompleter = null;
+    _completeSpeechCompleter(0);
     t?.cancel();
   }
 
@@ -245,16 +255,18 @@ class FlutterTtsPlugin {
     });
     if (targetList.isNotEmpty) {
       utterance.voice = targetList.first;
+      utterance.lang = targetList.first.lang;
       return 1;
     }
     return 0;
   }
 
   bool _isLanguageAvailable(String? language) {
+    if (language == null || language.isEmpty) return false;
     if (voices.isEmpty) _setVoices();
     if (languages.isEmpty) _setLanguages();
     for (var lang in languages) {
-      if (!language!.contains('-')) {
+      if (!language.contains('-')) {
         lang = lang.split('-').first;
       }
       if (lang.toLowerCase() == language.toLowerCase()) return true;
