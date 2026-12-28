@@ -217,8 +217,9 @@ class MyAppState extends State<MyApp> {
 
   @override
   void dispose() {
-    super.dispose();
     flutterTts.stop();
+    flutterTts.dispose();
+    super.dispose();
   }
 
   List<DropdownMenuItem<String?>> getEnginesDropDownMenuItems(

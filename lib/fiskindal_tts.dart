@@ -372,7 +372,11 @@ class FlutterTts {
 
     for (final FlutterTts instance in active) {
       if (!instance._disposed) {
-        await instance.platformCallHandler(call);
+        try {
+          await instance.platformCallHandler(call);
+        } catch (e, stack) {
+          debugPrint('FlutterTts handler error for ${call.method}: $e\n$stack');
+        }
       }
     }
   }
