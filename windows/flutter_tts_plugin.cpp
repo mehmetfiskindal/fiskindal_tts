@@ -8,6 +8,7 @@
 #include <flutter/standard_method_codec.h>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <sstream>
 
 typedef std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> FlutterResult;
@@ -56,6 +57,7 @@ namespace {
 		bool paused();
 		SpeechSynthesizer synth;
 		winrt::Windows::Media::Playback::MediaPlayer mPlayer;
+		winrt::event_token mediaEndedToken_{};
 		bool isPaused;
 		bool isSpeaking;
 		bool awaitSpeakCompletion;
@@ -79,15 +81,17 @@ namespace {
 
 	void FlutterTtsPlugin::addMplayer() {
 		mPlayer = winrt::Windows::Media::Playback::MediaPlayer::MediaPlayer();
-		auto mEndedToken =
-			mPlayer.MediaEnded([=](Windows::Media::Playback::MediaPlayer const& sender,
+		mediaEndedToken_ =
+			mPlayer.MediaEnded([this](Windows::Media::Playback::MediaPlayer const& sender,
 				Windows::Foundation::IInspectable const& args)
 				{
-				    methodChannel->InvokeMethod("speak.onComplete", NULL);
-				    if (awaitSpeakCompletion && speakResult) {
-                        speakResult->Success(1);
-                        speakResult.reset();
-                    }
+					if (methodChannel) {
+						methodChannel->InvokeMethod("speak.onComplete", NULL);
+					}
+					if (awaitSpeakCompletion && speakResult) {
+						speakResult->Success(1);
+						speakResult.reset();
+					}
 					isSpeaking = false;
 				});
 	}
@@ -101,43 +105,75 @@ namespace {
 	}
 
 	winrt::Windows::Foundation::IAsyncAction FlutterTtsPlugin::asyncSpeak(const std::string text) {
-		SpeechSynthesisStream speechStream{
-		  co_await synth.SynthesizeTextToStreamAsync(to_hstring(text))
-		};
-		winrt::param::hstring cType = L"Audio";
-		winrt::Windows::Media::Core::MediaSource source =
-			winrt::Windows::Media::Core::MediaSource::CreateFromStream(speechStream, cType);
-		mPlayer.Source(source);
-		mPlayer.Play();
+		try {
+			SpeechSynthesisStream speechStream{
+				co_await synth.SynthesizeTextToStreamAsync(to_hstring(text))
+			};
+			winrt::param::hstring cType = L"Audio";
+			winrt::Windows::Media::Core::MediaSource source =
+				winrt::Windows::Media::Core::MediaSource::CreateFromStream(speechStream, cType);
+			mPlayer.Source(source);
+			mPlayer.Play();
+		} catch (...) {
+			isSpeaking = false;
+			if (awaitSpeakCompletion && speakResult) {
+				speakResult->Success(0);
+				speakResult.reset();
+			}
+			if (methodChannel) {
+				methodChannel->InvokeMethod(
+					"speak.onError",
+					std::make_unique<flutter::EncodableValue>("Error synthesizing speech"));
+			}
+		}
 	}
 
 	void FlutterTtsPlugin::speak(const std::string text, FlutterResult result) {
 		isSpeaking = true;
 		auto my_task{ asyncSpeak(text) };
-		methodChannel->InvokeMethod("speak.onStart", NULL);
-        if (awaitSpeakCompletion) speakResult = std::move(result);
-        else result->Success(1);
+		if (methodChannel) {
+			methodChannel->InvokeMethod("speak.onStart", NULL);
+		}
+		if (awaitSpeakCompletion) {
+			if (speakResult) {
+				speakResult->Success(0);
+				speakResult.reset();
+			}
+			speakResult = std::move(result);
+		} else {
+			result->Success(1);
+		}
 	};
 
 	void FlutterTtsPlugin::pause() {
 		mPlayer.Pause();
 		isPaused = true;
-		methodChannel->InvokeMethod("speak.onPause", NULL);
+		if (methodChannel) {
+			methodChannel->InvokeMethod("speak.onPause", NULL);
+		}
 	}
 
 	void FlutterTtsPlugin::continuePlay() {
 		mPlayer.Play();
 		isPaused = false;
-		methodChannel->InvokeMethod("speak.onContinue", NULL);
+		if (methodChannel) {
+			methodChannel->InvokeMethod("speak.onContinue", NULL);
+		}
 	}
 
 	void FlutterTtsPlugin::stop() {
-	    methodChannel->InvokeMethod("speak.onCancel", NULL);
-        if (awaitSpeakCompletion && speakResult) {
-            speakResult->Success(0);
-            speakResult.reset();
-        }
+		if (methodChannel) {
+			methodChannel->InvokeMethod("speak.onCancel", NULL);
+		}
+		if (awaitSpeakCompletion && speakResult) {
+			speakResult->Success(0);
+			speakResult.reset();
+		}
 
+		if (mediaEndedToken_) {
+			mPlayer.MediaEnded(mediaEndedToken_);
+			mediaEndedToken_ = {};
+		}
 		mPlayer.Close();
 		addMplayer();
 		isSpeaking = false;
@@ -252,7 +288,17 @@ namespace {
 		speakResult = FlutterResult();
 	}
 
-	FlutterTtsPlugin::~FlutterTtsPlugin() { mPlayer.Close(); }
+	FlutterTtsPlugin::~FlutterTtsPlugin() {
+		if (mediaEndedToken_) {
+			mPlayer.MediaEnded(mediaEndedToken_);
+			mediaEndedToken_ = {};
+		}
+		if (speakResult) {
+			speakResult->Success(0);
+			speakResult.reset();
+		}
+		mPlayer.Close();
+	}
 
 	void FlutterTtsPlugin::HandleMethodCall(
 		const flutter::MethodCall<flutter::EncodableValue>& method_call,
@@ -298,6 +344,10 @@ namespace {
 		void setLanguage(const std::string, FlutterResult&);
 		bool isLanguageAvailable(const std::string);
 		void getSpeechRateValidRange(flutter::EncodableMap&);
+		void completeSpeakResult(int value);
+		void unregisterWaitHandles(bool waitForCallbacks);
+		static void CALLBACK setResult(PVOID lpParam, BOOLEAN TimerOrWaitFired);
+		static void CALLBACK onCompletion(PVOID lpParam, BOOLEAN TimerOrWaitFired);
 
 		ISpVoice* pVoice;
 		bool awaitSpeakCompletion = false;
@@ -305,6 +355,7 @@ namespace {
 		double pitch;
 		bool speaking();
 		bool paused();
+		std::mutex resultMutex_;
 		FlutterResult speakResult;
 		HANDLE completionWaitHandle;
 		HANDLE resultWaitHandle;
@@ -347,14 +398,8 @@ namespace {
 	}
 
 	FlutterTtsPlugin::~FlutterTtsPlugin() {
-		if (completionWaitHandle != NULL) {
-			UnregisterWait(completionWaitHandle);
-			completionWaitHandle = NULL;
-		}
-		if (resultWaitHandle != NULL) {
-			UnregisterWait(resultWaitHandle);
-			resultWaitHandle = NULL;
-		}
+		unregisterWaitHandles(true);
+		completeSpeakResult(0);
 		if (pVoice != NULL) {
 			pVoice->Release();
 			pVoice = NULL;
@@ -362,16 +407,43 @@ namespace {
 		::CoUninitialize();
 	}
 
-    void CALLBACK setResult(PVOID lpParam, BOOLEAN TimerOrWaitFired)
-    {
-        flutter::MethodResult<flutter::EncodableValue>* p = (flutter::MethodResult<flutter::EncodableValue>*) lpParam;
-        p->Success(1);
-    }
+	void FlutterTtsPlugin::completeSpeakResult(int value) {
+		FlutterResult localResult;
+		{
+			std::lock_guard<std::mutex> lock(resultMutex_);
+			if (speakResult) {
+				localResult = std::move(speakResult);
+			}
+		}
+		if (localResult) {
+			localResult->Success(value);
+		}
+	}
 
-    void CALLBACK onCompletion(PVOID lpParam, BOOLEAN TimerOrWaitFired)
-    {
-        methodChannel->InvokeMethod("speak.onComplete", NULL);
-    }
+	void FlutterTtsPlugin::unregisterWaitHandles(bool waitForCallbacks) {
+		HANDLE waitMode = waitForCallbacks ? INVALID_HANDLE_VALUE : NULL;
+		if (completionWaitHandle != NULL) {
+			UnregisterWaitEx(completionWaitHandle, waitMode);
+			completionWaitHandle = NULL;
+		}
+		if (resultWaitHandle != NULL) {
+			UnregisterWaitEx(resultWaitHandle, waitMode);
+			resultWaitHandle = NULL;
+		}
+	}
+
+	void CALLBACK FlutterTtsPlugin::setResult(PVOID lpParam, BOOLEAN TimerOrWaitFired) {
+		auto* plugin = static_cast<FlutterTtsPlugin*>(lpParam);
+		if (plugin != nullptr) {
+			plugin->completeSpeakResult(1);
+		}
+	}
+
+	void CALLBACK FlutterTtsPlugin::onCompletion(PVOID lpParam, BOOLEAN TimerOrWaitFired) {
+		if (methodChannel) {
+			methodChannel->InvokeMethod("speak.onComplete", NULL);
+		}
+	}
 
 	bool FlutterTtsPlugin::speaking()
 	{
@@ -409,19 +481,18 @@ namespace {
 		hr = pVoice->Speak(wstr, 1, NULL);
 		delete[] wstr;
 		HANDLE speakCompletionHandle = pVoice->SpeakCompleteEvent();
-		methodChannel->InvokeMethod("speak.onStart", NULL);
-		if (completionWaitHandle != NULL) {
-			UnregisterWait(completionWaitHandle);
-			completionWaitHandle = NULL;
+		if (methodChannel) {
+			methodChannel->InvokeMethod("speak.onStart", NULL);
 		}
-		RegisterWaitForSingleObject(&completionWaitHandle, speakCompletionHandle, (WAITORTIMERCALLBACK)&onCompletion, NULL, INFINITE, WT_EXECUTEONLYONCE);
+		unregisterWaitHandles(false);
+		RegisterWaitForSingleObject(&completionWaitHandle, speakCompletionHandle, (WAITORTIMERCALLBACK)&FlutterTtsPlugin::onCompletion, NULL, INFINITE, WT_EXECUTEONLYONCE);
 		if (awaitSpeakCompletion){
-			if (resultWaitHandle != NULL) {
-				UnregisterWait(resultWaitHandle);
-				resultWaitHandle = NULL;
+			completeSpeakResult(0);
+			{
+				std::lock_guard<std::mutex> lock(resultMutex_);
+				speakResult = std::move(result);
 			}
-		    speakResult = std::move(result);
-		    RegisterWaitForSingleObject(&resultWaitHandle, speakCompletionHandle, (WAITORTIMERCALLBACK)&setResult, speakResult.get(), INFINITE, WT_EXECUTEONLYONCE);
+			RegisterWaitForSingleObject(&resultWaitHandle, speakCompletionHandle, (WAITORTIMERCALLBACK)&FlutterTtsPlugin::setResult, this, INFINITE, WT_EXECUTEONLYONCE);
 		}
 		else result->Success(1);
 	}
@@ -432,20 +503,28 @@ namespace {
 			pVoice->Pause();
 			isPaused = true;
 		}
-	    methodChannel->InvokeMethod("speak.onPause", NULL);
+		if (methodChannel) {
+			methodChannel->InvokeMethod("speak.onPause", NULL);
+		}
 	}
 	void FlutterTtsPlugin::continuePlay()
 	{
 		isPaused = false;
 		pVoice->Resume();
-	    methodChannel->InvokeMethod("speak.onContinue", NULL);
+		if (methodChannel) {
+			methodChannel->InvokeMethod("speak.onContinue", NULL);
+		}
 	}
 	void FlutterTtsPlugin::stop()
 	{
+		unregisterWaitHandles(false);
 		pVoice->Speak(L"", 2, NULL);
 		pVoice->Resume();
 		isPaused = false;
-	    methodChannel->InvokeMethod("speak.onCancel", NULL);
+		completeSpeakResult(0);
+		if (methodChannel) {
+			methodChannel->InvokeMethod("speak.onCancel", NULL);
+		}
 	}
 	void FlutterTtsPlugin::setVolume(const double newVolume)
 	{
@@ -464,34 +543,34 @@ namespace {
 		hr = SpEnumTokens(SPCAT_VOICES, NULL, NULL, &cpEnum);
 		if (FAILED(hr)) return;
 
- 		ULONG ulCount = 0;
+		ULONG ulCount = 0;
 		// Get the number of voices.
 		hr = cpEnum->GetCount(&ulCount);
 		if (FAILED(hr)) return;
-		ISpObjectToken* cpVoiceToken = NULL;
 		while (ulCount--)
 		{
-			cpVoiceToken = NULL;
+			CComPtr<ISpObjectToken> cpVoiceToken;
 			hr = cpEnum->Next(1, &cpVoiceToken, NULL);
 			if (FAILED(hr)) return;
 			CComPtr<ISpDataKey> cpAttribKey;
 			hr = cpVoiceToken->OpenKey(L"Attributes", &cpAttribKey);
-			if (FAILED(hr)) return;
+			if (FAILED(hr)) continue;
 			WCHAR* psz = NULL;
 			hr = cpAttribKey->GetStringValue(L"Language", &psz);
-		    wchar_t locale[25];
-            LCIDToLocaleName((LCID)std::strtol(CW2A(psz), NULL, 16), locale, 25, 0);
-            ::CoTaskMemFree(psz);
-            std::string language = CW2A(locale);
-            psz = NULL;
-            cpAttribKey->GetStringValue(L"Name", &psz);
+			if (FAILED(hr) || psz == NULL) continue;
+			wchar_t locale[25];
+			LCIDToLocaleName((LCID)std::strtol(CW2A(psz), NULL, 16), locale, 25, 0);
+			::CoTaskMemFree(psz);
+			std::string language = CW2A(locale);
+			psz = NULL;
+			hr = cpAttribKey->GetStringValue(L"Name", &psz);
+			if (FAILED(hr) || psz == NULL) continue;
 			std::string name = CW2A(psz);
 			::CoTaskMemFree(psz);
-            flutter::EncodableMap voiceInfo;
-            voiceInfo[flutter::EncodableValue("locale")] = language;
-            voiceInfo[flutter::EncodableValue("name")] = name;
-            voices.push_back(flutter::EncodableMap(voiceInfo));
-			cpVoiceToken->Release();
+			flutter::EncodableMap voiceInfo;
+			voiceInfo[flutter::EncodableValue("locale")] = language;
+			voiceInfo[flutter::EncodableValue("name")] = name;
+			voices.push_back(flutter::EncodableMap(voiceInfo));
 		}
 	}
 	void FlutterTtsPlugin::setVoice(const std::string voiceLanguage, const std::string voiceName, FlutterResult& result) {
@@ -502,33 +581,32 @@ namespace {
 		ULONG ulCount = 0;
 		hr = cpEnum->GetCount(&ulCount);
 		if (FAILED(hr)) { result->Success(0); return; }
-		ISpObjectToken* cpVoiceToken = NULL;
 		bool success = false;
 		while (ulCount--)
 		{
-			cpVoiceToken = NULL;
+			CComPtr<ISpObjectToken> cpVoiceToken;
 			hr = cpEnum->Next(1, &cpVoiceToken, NULL);
 			if (FAILED(hr)) { result->Success(0); return; }
 			CComPtr<ISpDataKey> cpAttribKey;
 			hr = cpVoiceToken->OpenKey(L"Attributes", &cpAttribKey);
-			if (FAILED(hr)) { result->Success(0); return; }
+			if (FAILED(hr)) continue;
 			WCHAR* psz = NULL;
 			hr = cpAttribKey->GetStringValue(L"Name", &psz);
-			if (FAILED(hr)) { result->Success(0); return; }
+			if (FAILED(hr) || psz == NULL) continue;
 			std::string name = CW2A(psz);
 			::CoTaskMemFree(psz);
 			psz = NULL;
 			hr = cpAttribKey->GetStringValue(L"Language", &psz);
-		    wchar_t locale[25];
-            LCIDToLocaleName((LCID)std::strtol(CW2A(psz), NULL, 16), locale, 25, 0);
-            ::CoTaskMemFree(psz);
-            std::string language = CW2A(locale);
+			if (FAILED(hr) || psz == NULL) continue;
+			wchar_t locale[25];
+			LCIDToLocaleName((LCID)std::strtol(CW2A(psz), NULL, 16), locale, 25, 0);
+			::CoTaskMemFree(psz);
+			std::string language = CW2A(locale);
 			if (name == voiceName && language == voiceLanguage)
 			{
 				pVoice->SetVoice(cpVoiceToken);
 				success = true;
 			}
-			cpVoiceToken->Release();
 		}
 		result->Success(success ? 1 : 0);
 	}
@@ -582,34 +660,33 @@ namespace {
 		hr = SpEnumTokens(SPCAT_VOICES, NULL, NULL, &cpEnum);
 		if (FAILED(hr)) return;
 
- 		ULONG ulCount = 0;
+		ULONG ulCount = 0;
 		// Get the number of voices.
 		hr = cpEnum->GetCount(&ulCount);
 		if (FAILED(hr)) return;
-		ISpObjectToken* cpVoiceToken = NULL;
-        std::set<flutter::EncodableValue> languagesSet = {};
+		std::set<flutter::EncodableValue> languagesSet = {};
 		while (ulCount--)
 		{
-			cpVoiceToken = NULL;
+			CComPtr<ISpObjectToken> cpVoiceToken;
 			hr = cpEnum->Next(1, &cpVoiceToken, NULL);
 			if (FAILED(hr)) return;
 			CComPtr<ISpDataKey> cpAttribKey;
 			hr = cpVoiceToken->OpenKey(L"Attributes", &cpAttribKey);
-			if (FAILED(hr)) return;
+			if (FAILED(hr)) continue;
 
 			WCHAR* psz = NULL;
 			hr = cpAttribKey->GetStringValue(L"Language", &psz);
-		    wchar_t locale[25];
-            LCIDToLocaleName((LCID)std::strtol(CW2A(psz), NULL, 16), locale, 25, 0);
-            std::string language = CW2A(locale);
+			if (FAILED(hr) || psz == NULL) continue;
+			wchar_t locale[25];
+			LCIDToLocaleName((LCID)std::strtol(CW2A(psz), NULL, 16), locale, 25, 0);
+			std::string language = CW2A(locale);
 			languagesSet.insert(flutter::EncodableValue(language));
 			::CoTaskMemFree(psz);
-			cpVoiceToken->Release();
 		}
-        std::for_each(begin(languagesSet), end(languagesSet), [&languages](const flutter::EncodableValue value)
-            {
-                languages.push_back(value);
-            });
+		std::for_each(begin(languagesSet), end(languagesSet), [&languages](const flutter::EncodableValue value)
+			{
+				languages.push_back(value);
+			});
 	}
 
 	void FlutterTtsPlugin::setLanguage(const std::string voiceLanguage, FlutterResult& result) {
@@ -620,29 +697,28 @@ namespace {
 		ULONG ulCount = 0;
 		hr = cpEnum->GetCount(&ulCount);
 		if (FAILED(hr)) { result->Success(0); return; }
-		ISpObjectToken* cpVoiceToken = NULL;
 		bool found = false;
 		while (ulCount--)
 		{
-			cpVoiceToken = NULL;
+			CComPtr<ISpObjectToken> cpVoiceToken;
 			hr = cpEnum->Next(1, &cpVoiceToken, NULL);
 			if (FAILED(hr)) { result->Success(0); return; }
 			CComPtr<ISpDataKey> cpAttribKey;
 			hr = cpVoiceToken->OpenKey(L"Attributes", &cpAttribKey);
-			if (FAILED(hr)) { result->Success(0); return; }
+			if (FAILED(hr)) continue;
 
 			WCHAR* psz = NULL;
 			hr = cpAttribKey->GetStringValue(L"Language", &psz);
-		    wchar_t locale[25];
-            LCIDToLocaleName((LCID)std::strtol(CW2A(psz), NULL, 16), locale, 25, 0);
-            std::string language = CW2A(locale);
+			if (FAILED(hr) || psz == NULL) continue;
+			wchar_t locale[25];
+			LCIDToLocaleName((LCID)std::strtol(CW2A(psz), NULL, 16), locale, 25, 0);
+			std::string language = CW2A(locale);
 			if (language == voiceLanguage)
 			{
 				pVoice->SetVoice(cpVoiceToken);
 				found = true;
 			}
 			::CoTaskMemFree(psz);
-			cpVoiceToken->Release();
 		}
 		if (found) result->Success(1);
 		else result->Success(0);
@@ -669,16 +745,18 @@ namespace {
 		}
 #endif
 		else if (method_call.method_name().compare("awaitSpeakCompletion") == 0) {
-            const flutter::EncodableValue arg = method_call.arguments()[0];
-            if (std::holds_alternative<bool>(arg)) {
-                awaitSpeakCompletion = std::get<bool>(arg);
-                result->Success(1);
-            }
-            else result->Success(0);
-        }
+			if (!method_call.arguments()) { result->Success(0); return; }
+			const flutter::EncodableValue& arg = *method_call.arguments();
+			if (std::holds_alternative<bool>(arg)) {
+				awaitSpeakCompletion = std::get<bool>(arg);
+				result->Success(1);
+			}
+			else result->Success(0);
+		}
 		else if (method_call.method_name().compare("speak") == 0) {
 			if (isPaused) { continuePlay(); result->Success(1); return; }
-			const flutter::EncodableValue arg = method_call.arguments()[0];
+			if (!method_call.arguments()) { result->Success(0); return; }
+			const flutter::EncodableValue& arg = *method_call.arguments();
 			if (std::holds_alternative<std::string>(arg)) {
 				if (!speaking()) {
 					const std::string text = std::get<std::string>(arg);
@@ -693,7 +771,8 @@ namespace {
 			result->Success(1);
 		}
 		else if (method_call.method_name().compare("setLanguage") == 0) {
-			const flutter::EncodableValue arg = method_call.arguments()[0];
+			if (!method_call.arguments()) { result->Success(0); return; }
+			const flutter::EncodableValue& arg = *method_call.arguments();
 			if (std::holds_alternative<std::string>(arg)) {
 				const std::string lang = std::get<std::string>(arg);
 				setLanguage(lang, result);
@@ -701,44 +780,52 @@ namespace {
 			else result->Success(0);
 		}
 		else if (method_call.method_name().compare("setVolume") == 0) {
-			const flutter::EncodableValue arg = method_call.arguments()[0];
+			if (!method_call.arguments()) { result->Success(0); return; }
+			const flutter::EncodableValue& arg = *method_call.arguments();
 			if (std::holds_alternative<double>(arg)) {
 				const double newVolume = std::get<double>(arg);
 				setVolume(newVolume);
 				result->Success(1);
 			}
 			else result->Success(0);
-
 		}
 		else if (method_call.method_name().compare("setSpeechRate") == 0) {
-			const flutter::EncodableValue arg = method_call.arguments()[0];
+			if (!method_call.arguments()) { result->Success(0); return; }
+			const flutter::EncodableValue& arg = *method_call.arguments();
 			if (std::holds_alternative<double>(arg)) {
 				const double newRate = std::get<double>(arg);
 				setRate(newRate);
 				result->Success(1);
 			}
 			else result->Success(0);
-
 		}
-        else if (method_call.method_name().compare("setPitch") == 0) {
-            const flutter::EncodableValue arg = method_call.arguments()[0];
-            if (std::holds_alternative<double>(arg)) {
-                const double newPitch = std::get<double>(arg);
-                setPitch(newPitch);
-                result->Success(1);
-            }
-            else result->Success(0);
-        }
+		else if (method_call.method_name().compare("setPitch") == 0) {
+			if (!method_call.arguments()) { result->Success(0); return; }
+			const flutter::EncodableValue& arg = *method_call.arguments();
+			if (std::holds_alternative<double>(arg)) {
+				const double newPitch = std::get<double>(arg);
+				setPitch(newPitch);
+				result->Success(1);
+			}
+			else result->Success(0);
+		}
 		else if (method_call.method_name().compare("setVoice") == 0) {
-			const flutter::EncodableValue arg = method_call.arguments()[0];
+			if (!method_call.arguments()) { result->Success(0); return; }
+			const flutter::EncodableValue& arg = *method_call.arguments();
 			if (std::holds_alternative<flutter::EncodableMap>(arg)) {
-				const flutter::EncodableMap voiceInfo = std::get<flutter::EncodableMap>(arg);
+				const flutter::EncodableMap& voiceInfo = std::get<flutter::EncodableMap>(arg);
 				std::string voiceLanguage = "";
 				std::string voiceName = "";
 				auto voiceLanguage_it = voiceInfo.find(flutter::EncodableValue("locale"));
-				if (voiceLanguage_it != voiceInfo.end()) voiceLanguage = std::get<std::string>(voiceLanguage_it->second);
+				if (voiceLanguage_it != voiceInfo.end() &&
+					std::holds_alternative<std::string>(voiceLanguage_it->second)) {
+					voiceLanguage = std::get<std::string>(voiceLanguage_it->second);
+				}
 				auto voiceName_it = voiceInfo.find(flutter::EncodableValue("name"));
-				if (voiceName_it != voiceInfo.end()) voiceName = std::get<std::string>(voiceName_it->second);
+				if (voiceName_it != voiceInfo.end() &&
+					std::holds_alternative<std::string>(voiceName_it->second)) {
+					voiceName = std::get<std::string>(voiceName_it->second);
+				}
 				setVoice(voiceLanguage, voiceName, result);
 			}
 			else result->Success(0);
@@ -762,7 +849,8 @@ namespace {
 			result->Success(1);
 		}
 		else if (method_call.method_name().compare("isLanguageAvailable") == 0) {
-			const flutter::EncodableValue arg = method_call.arguments()[0];
+			if (!method_call.arguments()) { result->Success(false); return; }
+			const flutter::EncodableValue& arg = *method_call.arguments();
 			if (std::holds_alternative<std::string>(arg)) {
 				const std::string lang = std::get<std::string>(arg);
 				result->Success(isLanguageAvailable(lang));
